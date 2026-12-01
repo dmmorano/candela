@@ -1,0 +1,25 @@
+[package]
+name = "opticfilm"
+version = "0.1.0"
+description = "Native USB driver and command-line scanner for the Plustek OpticFilm 8200i SE (Genesys GL128)"
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["cli"]
+# The `filmscan` command-line tool; library users can turn it off with default-features = false.
+cli = ["dep:anyhow", "dep:clap", "dep:env_logger"]
+
+[[bin]]
+name = "filmscan"
+path = "src/bin/filmscan.rs"
+required-features = ["cli"]
+
+[dependencies]
+log = "0.4.35"
+nusb = "0.2.9"
+thiserror = "2.0.21"
+tiff = "0.11.3"
+anyhow = { version = "1.0.105", optional = true }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
+env_logger = { version = "0.11.12", optional = true }

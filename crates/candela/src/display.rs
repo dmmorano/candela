@@ -3,24 +3,35 @@
 use eframe::egui::ColorImage;
 use opticfilm::Image;
 
-use crate::settings::Display;
+/// How an image is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// The linear values as they are.
+    Linear,
+    /// Gamma 2.2: how a gamma 2.2 file looks.
+    Brightened,
+    /// Inverted: film base removed per channel, density stretched.
+    Negative,
+}
 
-pub fn render(img: &Image, mode: Display) -> ColorImage {
+/// `img` for display. The negative's levels come from `reference` when
+/// given (same content, e.g. before dust removal), else from `img`.
+pub fn render(img: &Image, look: Look, reference: Option<&Image>) -> ColorImage {
     let mut rgb = vec![0u8; img.width * img.height * 3];
-    match mode {
-        Display::Linear => {
+    match look {
+        Look::Linear => {
             for (o, &v) in rgb.iter_mut().zip(&img.data) {
                 *o = (v >> 8) as u8;
             }
         }
-        Display::Brightened => {
+        Look::Brightened => {
             let lut: Vec<u8> =
                 (0..256).map(|i| ((i as f64 / 255.0).powf(1.0 / 2.2) * 255.0).round() as u8).collect();
             for (o, &v) in rgb.iter_mut().zip(&img.data) {
                 *o = lut[(v >> 8) as usize];
             }
         }
-        Display::Negative => negative(img, &mut rgb),
+        Look::Negative => negative(img, reference.unwrap_or(img), &mut rgb),
     }
     ColorImage::from_rgb([img.width, img.height], &rgb)
 }
@@ -28,9 +39,9 @@ pub fn render(img: &Image, mode: Display) -> ColorImage {
 /// Per channel: density relative to the film base (the brightest content),
 /// stretched between the 0.5th and 99.5th percentiles. A viewing aid, not a
 /// conversion.
-fn negative(img: &Image, rgb: &mut [u8]) {
+fn negative(img: &Image, reference: &Image, rgb: &mut [u8]) {
     for c in 0..3 {
-        let samples = central_samples(img, c);
+        let samples = central_samples(reference, c);
         if samples.is_empty() {
             continue;
         }

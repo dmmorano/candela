@@ -58,13 +58,16 @@ impl<T: Transport> Device<T> {
         // when the feed is done; FEEDL=1 then cuts feed 1 short and the
         // carriage decelerates for ~100 ms.
         self.wait_feed_done(steps)?;
-        log::debug!("feed 1: counter {} of {steps} steps", self.asic.feed_steps()?);
+        let cut_at = self.asic.feed_steps()?;
         self.asic.write(REG_02, 0x08)?;
         self.asic.write24(REG_FEEDL, 1)?;
         // Feed 2 starts from rest: a START while the carriage is still
         // decelerating is sometimes dropped, and the image then lands ~23 mm
         // short.
         self.wait_motor_stopped()?;
+        // Where feed 1 really ended varies with when FEEDL=1 lands: the
+        // scan's start in Y moves with it.
+        let feed1 = self.asic.feed_steps()?;
 
         // Feed 2 to the top of the crop.
         let feed2: [(u16, u8); 20] = [
@@ -84,7 +87,10 @@ impl<T: Transport> Device<T> {
         self.upload_slope(tables::SLOPE_FAST)?;
         self.asic.write(REG_START, START_GO)?;
         self.wait_feed_done(feed2_steps)?;
-        log::debug!("feed 2: counter {} of {feed2_steps} steps", self.asic.feed_steps()?);
+        log::info!(
+            "positioning: feed 1 {feed1} steps (cut at {cut_at} of {steps}), feed 2 {} of {feed2_steps}",
+            self.asic.feed_steps()?
+        );
 
         let end_status = self.asic.status_reliable()?;
         log::debug!("positioned (home={} motor={})", end_status.at_home(), end_status.motor_enabled());

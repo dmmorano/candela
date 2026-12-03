@@ -53,6 +53,17 @@ pub struct ScanRequest {
     /// normalized to clear film, so only noise and clipping change.
     pub exposure: f64,
     pub black: BlackReference,
+    /// An infrared pass of the same area after the colour pass.
+    pub infrared: Option<Infrared>,
+}
+
+/// An infrared pass, for dust and scratch removal: its own calibration and
+/// image pass under the infrared LED. It may use a lower resolution than the
+/// colour pass, and always runs at exposure 1.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Infrared {
+    pub dpi: u32,
+    pub sampling: Sampling,
 }
 
 pub const EXPOSURE_RANGE: std::ops::RangeInclusive<f64> = 0.75..=4.0;
@@ -262,6 +273,7 @@ mod tests {
             sampling: Sampling::Double,
             exposure: 1.0,
             black: BlackReference::Standard,
+            infrared: None,
         })
         .unwrap();
         assert_eq!((s.pixel_startx, s.pixel_endx), (0x16b, 0x29d3));

@@ -85,7 +85,7 @@ mod tests {
     fn stream_matches_final_image() {
         for sampling in [Sampling::Double, Sampling::Single] {
             let mut scanner = Scanner::with_transport(SimTransport::default(), Trace::default()).unwrap();
-            let req = ScanRequest { dpi: 1200, area: Area::MAX, sampling, exposure: 1.0, black: Default::default() };
+            let req = ScanRequest { dpi: 1200, area: Area::MAX, sampling, exposure: 1.0, black: Default::default(), infrared: None };
             let mut stream: Option<StreamPreview> = None;
             let scan = scanner
                 .scan(&req, |p| stream.get_or_insert_with(|| StreamPreview::new(p, 400, 1200)).feed(p.rows))

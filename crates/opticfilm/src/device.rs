@@ -11,12 +11,21 @@ use crate::usb::Transport;
 
 pub struct Device<T: Transport> {
     pub asic: Asic<T>,
-    /// Analog front end registers 0x00-0x07 (offsets at 2-4, gains at 5-7).
+    /// Analog front end registers 0x00-0x07 (gains at 2-4, offsets at 5-7).
     pub frontend: [u16; 8],
     /// A second lamp pulse train runs once per boot, before the first strip.
     pub lamp_boot_sequence_pending: bool,
     /// After a power cycle the lamp needs to warm up before calibration.
     pub lamp_warmup_pending: bool,
+    /// The light `lamp_on` switches on.
+    pub light: Light,
+}
+
+/// Light source of a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Light {
+    White,
+    Infrared,
 }
 
 impl<T: Transport> Device<T> {
@@ -26,6 +35,7 @@ impl<T: Transport> Device<T> {
             frontend: FE_INITIAL,
             lamp_boot_sequence_pending: false,
             lamp_warmup_pending: false,
+            light: Light::White,
         }
     }
 
@@ -104,19 +114,48 @@ impl<T: Transport> Device<T> {
         self.write_frontend()
     }
 
-    pub fn set_fe_codes(&mut self, offsets: [u16; 3], gains: [u16; 3]) -> Result<()> {
-        self.frontend[2..5].copy_from_slice(&offsets);
-        self.frontend[5..8].copy_from_slice(&gains);
+    pub fn set_fe_codes(&mut self, gains: [u16; 3], offsets: [u16; 3]) -> Result<()> {
+        self.frontend[2..5].copy_from_slice(&gains);
+        self.frontend[5..8].copy_from_slice(&offsets);
         self.write_frontend()
     }
 
+    /// The selected light on: the white lamp (0x03 LAMPPWR), or the infrared
+    /// LED (0x37 bit 2) with the white lamp off.
     pub fn lamp_on(&mut self) -> Result<()> {
-        self.asic.set(REG_03, REG_03_XPASEL | REG_03_LAMPPWR)
+        match self.light {
+            Light::White => {
+                self.asic.set(REG_03, REG_03_XPASEL | REG_03_LAMPPWR)?;
+                self.ir_led(false)
+            }
+            Light::Infrared => {
+                self.asic.set(REG_03, REG_03_XPASEL)?;
+                self.ir_led(true)
+            }
+        }
     }
 
-    /// Only 0x03: writing 0x37 as well keeps the lamp lit.
+    /// White lamp and infrared LED off. 0x37 is written only to clear the
+    /// LED: writing it as well keeps the white lamp lit.
     pub fn lamp_off(&mut self) -> Result<()> {
-        self.asic.set(REG_03, REG_03_XPASEL)
+        self.asic.set(REG_03, REG_03_XPASEL)?;
+        self.ir_led(false)
+    }
+
+    /// Back to the white lamp after an infrared pass.
+    pub fn select_white_light(&mut self) -> Result<()> {
+        self.light = Light::White;
+        self.ir_led(false)
+    }
+
+    /// Sets or clears the infrared LED bit of 0x37, writing only on a change.
+    fn ir_led(&mut self, on: bool) -> Result<()> {
+        let r37 = self.asic.shadow_get(REG_IR);
+        let want = if on { r37 | REG_IR_LED } else { r37 & !REG_IR_LED };
+        if want != r37 {
+            self.asic.set(REG_IR, want)?;
+        }
+        Ok(())
     }
 
     /// Lamp control pulses on 0x03, 1.5 ms apart. The lamp driver keeps the

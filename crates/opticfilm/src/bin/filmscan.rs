@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use opticfilm::sim::SimTransport;
 use opticfilm::trace::Trace;
-use opticfilm::{Area, BlackReference, Sampling, ScanRequest, Scanner};
+use opticfilm::{Area, BlackReference, Infrared, Sampling, ScanRequest, Scanner};
 
 #[derive(Parser)]
 #[command(name = "filmscan", version, about = "Scan with a Plustek OpticFilm 8200i SE.")]
@@ -51,6 +51,10 @@ struct ScanArgs {
     /// tools that expect gamma-encoded scans.
     #[arg(short, long, default_value_t = 1.0)]
     gamma: f64,
+    /// Also scan infrared (for dust removal), at this resolution (default: the
+    /// colour resolution), in fast mode; saved as <output>-ir.tif.
+    #[arg(long, num_args = 0..=1, default_missing_value = "0", value_parser = parse_ir_dpi)]
+    ir: Option<u32>,
     /// Output TIFF (default: ./scan-<timestamp>.tif).
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -74,7 +78,8 @@ impl ScanArgs {
             Exposure::Auto => 1.0,
         };
         let black = if self.exact_black { BlackReference::Exact } else { BlackReference::Standard };
-        ScanRequest { dpi: self.resolution, area, sampling, exposure, black }
+        let infrared = self.ir.map(|dpi| Infrared { dpi: if dpi == 0 { self.resolution } else { dpi }, sampling: Sampling::Single });
+        ScanRequest { dpi: self.resolution, area, sampling, exposure, black, infrared }
     }
 
     fn trace(&self) -> Result<Trace> {
@@ -107,6 +112,11 @@ fn parse_exposure(s: &str) -> Result<Exposure, String> {
     }
 }
 
+/// A supported resolution, or 0 for the colour pass's.
+fn parse_ir_dpi(s: &str) -> Result<u32, String> {
+    if s == "0" { Ok(0) } else { parse_dpi(s) }
+}
+
 fn parse_dpi(s: &str) -> Result<u32, String> {
     let dpi: u32 = s.parse().map_err(|e| format!("{e}"))?;
     if opticfilm::RESOLUTIONS.contains(&dpi) {
@@ -130,6 +140,9 @@ fn main() -> Result<()> {
             let scan = scanner.scan(&args.request(), |_| {})?;
             scanner.close()?; // also flushes the trace
             eprintln!("simulated {}x{} image", scan.image.width, scan.image.height);
+            if let Some(ir) = &scan.infrared {
+                eprintln!("simulated {}x{} infrared", ir.width, ir.height);
+            }
             Ok(())
         }
     }
@@ -139,7 +152,7 @@ fn run_scan<T: opticfilm::usb::Transport>(scanner: &mut Scanner<T>, args: &ScanA
     let start = Instant::now();
     let req = args.request();
     let progress = |p: &opticfilm::ScanProgress| {
-        eprint!("\r  {:3.0}%", p.fraction * 100.0);
+        eprint!("\r  {}{:3.0}%", if p.infrared { "infrared " } else { "" }, p.fraction * 100.0);
         let _ = std::io::stderr().flush();
     };
     let scan = if let Exposure::Auto = args.exposure {
@@ -164,6 +177,14 @@ fn run_scan<T: opticfilm::usb::Transport>(scanner: &mut Scanner<T>, args: &ScanA
     let mut image = scan.image;
     image.encode_gamma(args.gamma);
     image.save_tiff(&path).with_context(|| format!("writing {}", path.display()))?;
+    if let Some(ir) = &scan.infrared {
+        let ir_path = path.with_file_name(format!(
+            "{}-ir.tif",
+            path.file_stem().map_or_else(|| "scan".into(), |s| s.to_string_lossy())
+        ));
+        ir.save_tiff(&ir_path).with_context(|| format!("writing {}", ir_path.display()))?;
+        println!("Saved {} ({}x{}, {} dpi)", ir_path.display(), ir.width, ir.height, ir.dpi);
+    }
     let c = &scan.calibration;
     println!(
         "Saved {} ({}x{}, {} dpi, exposure {:.2}) in {:.1}s; clear-film white R/G/B {:.0}/{:.0}/{:.0}, clipped {:?}",

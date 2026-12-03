@@ -62,6 +62,56 @@ impl Image {
     }
 }
 
+/// 16-bit linear infrared, rows top to bottom: clear film bright, dust and
+/// scratches dark.
+#[derive(Debug, Clone)]
+pub struct InfraredImage {
+    pub width: usize,
+    pub height: usize,
+    pub dpi: u32,
+    pub data: Vec<u16>,
+}
+
+impl InfraredImage {
+    /// Saves as an uncompressed 16-bit greyscale TIFF with the scan resolution.
+    pub fn save_tiff(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use tiff::encoder::{Rational, TiffEncoder, colortype::Gray16};
+        let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let to_io = |e: tiff::TiffError| std::io::Error::other(e.to_string());
+        let mut encoder = TiffEncoder::new(file).map_err(to_io)?;
+        let mut img = encoder.new_image::<Gray16>(self.width as u32, self.height as u32).map_err(to_io)?;
+        img.resolution(tiff::tags::ResolutionUnit::Inch, Rational { n: self.dpi, d: 1 });
+        img.write_data(&self.data).map_err(to_io)
+    }
+}
+
+/// Infrared pass rows -> infrared image (pyopticfilm flatten_ir_columns()):
+/// each buffer column divided by the white strip, box-smoothed over ~5% of the
+/// width so only the illumination falloff is corrected and the strip's column
+/// noise is not printed into the image; then assembled like a colour pass,
+/// and the mean of the three channels, which the LED lights alike.
+pub fn assemble_infrared(raw: &[u8], s: &Session, white: &[u32]) -> InfraredImage {
+    let n = s.row_pixels as usize;
+    let at = |x: usize| f64::from(white.get(x.min(white.len().saturating_sub(1))).copied().unwrap_or(1).max(1));
+    let half = if n < 64 { 0 } else { (n / 40).max(8) };
+    let profile: Vec<f64> = (0..n)
+        .map(|x| (0..=2 * half).map(|k| at((x + k).saturating_sub(half).min(n - 1))).sum::<f64>() / (2 * half + 1) as f64)
+        .collect();
+    let target = profile.iter().sum::<f64>() / n.max(1) as f64;
+    let mut flat = raw.to_vec();
+    for (i, px) in flat.as_chunks_mut::<6>().0.iter_mut().enumerate() {
+        let gain = target / profile[i % n];
+        for c in 0..3 {
+            let v = f64::from(u16::from_le_bytes([px[2 * c], px[2 * c + 1]]));
+            let out = (v * gain).round().min(65535.0) as u16;
+            px[2 * c..2 * c + 2].copy_from_slice(&out.to_le_bytes());
+        }
+    }
+    let img = assemble(&flat, s);
+    let data = img.data.as_chunks::<3>().0.iter().map(|p| ((p.iter().map(|&v| u32::from(v)).sum::<u32>() + 1) / 3) as u16).collect();
+    InfraredImage { width: img.width, height: img.height, dpi: img.dpi, data }
+}
+
 pub fn assemble(raw: &[u8], s: &Session) -> Image {
     let width = s.row_pixels as usize;
     let rows = raw.len() / (width * 6);

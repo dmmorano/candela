@@ -161,11 +161,14 @@ pub const EXPOSURE: u32 = 14000;
 pub const CHANNEL_FIRST_EXTRA: u32 = 16;
 pub const CHANNEL_FIRST_OVERRIDE: (u32, u32) = (600, 3516);
 
-/// Front end codes (offsets, gains) per channel.
+/// Front end codes per channel: PGA gains (front end registers 2-4) and
+/// offsets (5-7, 9-bit sign-magnitude: bit 8 negates).
 pub type FeCodes = ([u16; 3], [u16; 3]);
 
-pub const SHADING_OFFSETS: [u16; 3] = [39, 32, 39];
-pub const LAMP_GAINS: [u16; 3] = [56, 69, 61];
+/// Gains of the dark, white and lamp strips.
+pub const SHADING_GAINS: [u16; 3] = [39, 32, 39];
+/// Offsets of the lamp warm-up, relight and white strips.
+pub const LAMP_OFFSETS: [u16; 3] = [56, 69, 61];
 /// AFE probes with the lamp on; the third is read over the full width.
 pub const PROBES: [FeCodes; 5] = [
     ([0, 0, 0], [128, 128, 128]),
@@ -175,10 +178,35 @@ pub const PROBES: [FeCodes; 5] = [
     ([39, 32, 39], [255, 255, 255]),
 ];
 pub const WIDE_PROBE_INDEX: usize = 2;
-pub const AFE_PROBE_GAINS_AFTER: [u16; 3] = [19, 26, 24];
-pub const DARK_GAINS: [u16; 3] = [50, 62, 55];
-/// Image offsets = shading offsets + this.
-pub const IMAGE_OFFSET_DELTA: [u16; 3] = [2, 3, 3];
+pub const AFE_PROBE_OFFSETS_AFTER: [u16; 3] = [19, 26, 24];
+pub const DARK_OFFSETS: [u16; 3] = [50, 62, 55];
+/// Image gains = shading gains + this.
+pub const IMAGE_GAIN_DELTA: [u16; 3] = [2, 3, 3];
+
+// --- Infrared pass (pyopticfilm scan/calib_gl128.py) ------------------------------
+
+/// Largest PGA gain code (6 bits) and offset magnitude (8 bits plus sign).
+pub const AFE_GAIN_MAX: u16 = 0x3f;
+pub const AFE_OFFSET_MAX: i32 = 0xff;
+/// Offset codes of the two-point optical-black probe.
+pub const AFE_OFFSET_PROBE: [u16; 2] = [0x80, 0xff];
+/// Below this many counts per offset step a probe is unusable and the
+/// fallback codes stand in for that channel.
+pub const AFE_MIN_COUNTS_PER_OFFSET: f64 = 4.0;
+/// Shielded columns of the narrow AFE strip used as optical black (of 0-59).
+pub const AFE_OPTICAL_BLACK: std::ops::Range<usize> = 2..56;
+/// Optical black for the gain measurement (gains 0), and under the IR gains.
+pub const IR_PRE_OFFSET_BLACK: f64 = 48.0;
+pub const IR_BLACK_TARGET: f64 = 0.0;
+/// Wide-strip level per channel that the IR gains aim for.
+pub const IR_WHITE_TARGETS: [f64; 3] = [52313.0, 52639.0, 52515.0];
+pub const IR_FALLBACK_PRE_OFFSETS: [i32; 3] = [-95, -82, -81];
+pub const IR_FALLBACK_OFFSETS: [i32; 3] = [-31, -20, -28];
+/// An IR white strip is usable with a mean of at least this, and fewer than
+/// IR_WHITE_CLIP_FRACTION of its samples above IR_WHITE_CLIP_LEVEL.
+pub const IR_WHITE_MEAN_MIN: f64 = 10000.0;
+pub const IR_WHITE_CLIP_LEVEL: u32 = 60000;
+pub const IR_WHITE_CLIP_FRACTION: f64 = 0.9;
 
 /// Front end boot values (registers 0x00-0x07).
 pub const FE_INITIAL: [u16; 8] = [0x00f8, 0x0080, 0, 0, 0, 0, 0, 0];

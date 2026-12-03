@@ -5,10 +5,18 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow = "1.0.105"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+clap = { version = "4.6.10", features = ["derive"] }
 eframe = { version = "0.37.0", features = ["persistence"] }
+egui_commonmark = { version = "0.26.0", default-features = false, features = ["pulldown_cmark"] }
 env_logger = "0.11.12"
 log = "0.4.35"
 opticfilm = { version = "0.1.0", path = "../opticfilm", default-features = false }
+rayon = "1.12.0"
 rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
+tiff = "0.11.3"
+
+[dev-dependencies]
+ron = "0.12.3"

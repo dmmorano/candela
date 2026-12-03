@@ -162,6 +162,7 @@ impl Transport for NusbTransport {
                 self.buttons.errors = 0;
                 Ok(completion.buffer.first().copied().filter(|_| completion.actual_len > 0))
             }
+            Err(nusb::transfer::TransferError::Disconnected) => Err(Error::Usb("device disconnected".into())),
             Err(e) => {
                 // A stalled endpoint stays stalled until the halt is cleared.
                 if self.buttons.errors == 0 {

@@ -37,7 +37,7 @@ pub struct ShadingWindow {
 /// How calibration measures black.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BlackReference {
-    /// SANE's calibration: dark with the dark gains, white with the shading
+    /// SANE's calibration: dark with the dark offsets, white with the lamp
     /// offsets. Black then sits ~1% of full scale up at exposure 1.0 and moves
     /// with exposure (1/k). Matches SANE op for op.
     #[default]
@@ -260,6 +260,11 @@ impl<T: Transport> Device<T> {
         // Clear SCAN, then drop motor power (no park).
         self.asic.write(REG_01, r01 & !REG_01_SCAN)?;
         self.asic.write(REG_02, 0x00)?;
+        if white {
+            // How far out the strip left the carriage: the positioning
+            // feeds start from there.
+            log::info!("white strip: {} steps out", self.asic.feed_steps()?);
+        }
         Ok(data)
     }
 
@@ -277,6 +282,19 @@ impl<T: Transport> Device<T> {
         let bytes = le_bytes(&words);
         for addr in AHB_CHANNELS {
             self.asic.write_ahb(addr, &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Fast slope, then the calibration exposure tables (entries 0 and 1).
+    fn upload_calibration_tables(&mut self) -> Result<()> {
+        self.upload_slope(tables::SLOPE_FAST)?;
+        let mut cal = [0u16; 256];
+        cal[0] = tables::EXPOSURE as u16;
+        cal[1] = tables::EXPOSURE as u16;
+        let cal = le_bytes(&cal);
+        for addr in AHB_CHANNELS {
+            self.asic.write_ahb(addr, &cal)?;
         }
         Ok(())
     }
@@ -308,18 +326,18 @@ impl<T: Transport> Device<T> {
             self.lamp_boot_sequence_pending = false;
         }
         let declared = declared_shading_size(w.pixels);
-        let level_offs = tables::SHADING_OFFSETS;
-        let image_offs = [0, 1, 2].map(|c| (level_offs[c] + tables::IMAGE_OFFSET_DELTA[c]).min(255));
+        let level_gains = tables::SHADING_GAINS;
+        let image_gains = [0, 1, 2].map(|c| (level_gains[c] + tables::IMAGE_GAIN_DELTA[c]).min(63));
         // Front end codes of the dark and white references.
         // White is read with the standard codes (the image's reach the ADC
         // ceiling in blue on clear film).
-        let white_codes = (level_offs, tables::LAMP_GAINS);
+        let white_codes = (level_gains, tables::LAMP_OFFSETS);
 
         // Cold start: read lamp-on strips once a second until the brightest
         // channel changes < 1% over three readings (5-60 s).
         if self.lamp_warmup_pending {
             self.lamp_on()?;
-            self.set_fe_codes(level_offs, tables::LAMP_GAINS)?;
+            self.set_fe_codes(level_gains, tables::LAMP_OFFSETS)?;
             let mut prev = 0.0;
             let mut stable = 0;
             for i in 0..60 {
@@ -335,45 +353,37 @@ impl<T: Transport> Device<T> {
             self.lamp_warmup_pending = false;
         }
 
-        // Fast slope, then calibration exposure tables (entries 0 and 1).
-        self.upload_slope(tables::SLOPE_FAST)?;
-        let mut cal = [0u16; 256];
-        cal[0] = tables::EXPOSURE as u16;
-        cal[1] = tables::EXPOSURE as u16;
-        let cal = le_bytes(&cal);
-        for addr in AHB_CHANNELS {
-            self.asic.write_ahb(addr, &cal)?;
-        }
+        self.upload_calibration_tables()?;
 
         // AFE probes with the lamp on.
         self.lamp_on()?;
         self.asic.write(0xa7, 0x01)?;
         self.asic.write(0xa9, 0x01)?;
-        for (i, &(offs, gains)) in tables::PROBES.iter().enumerate() {
-            self.set_fe_codes(offs, gains)?;
+        for (i, &(gains, offsets)) in tables::PROBES.iter().enumerate() {
+            self.set_fe_codes(gains, offsets)?;
             if i == tables::WIDE_PROBE_INDEX {
                 self.acquire_afe_strip(true)?;
                 continue;
             }
             let m = channel_means_planar(&self.acquire_afe_strip(false)?, afe_strip_pixels(false));
-            log::debug!("AFE probe {offs:?} {gains:?}: means={m:.0?}");
+            log::debug!("AFE probe {gains:?} {offsets:?}: means={m:.0?}");
         }
-        self.set_fe_codes(level_offs, tables::AFE_PROBE_GAINS_AFTER)?;
+        self.set_fe_codes(level_gains, tables::AFE_PROBE_OFFSETS_AFTER)?;
 
         // Lamp off; the dark strip starts 0.34 s later.
         self.lamp_off()?;
         self.asic.sleep(Duration::from_millis(340));
-        // Standard: one dark, with the dark gains, for both the white strip
+        // Standard: one dark, with the dark offsets, for both the white strip
         // and the image. Exact: a dark with the white strip's codes (so white
         // is measured exactly) and one with the image's (so black is exact).
         let (white_dark, image_dark) = match black {
             BlackReference::Standard => {
-                let dark = self.dark_reference(w, (level_offs, tables::DARK_GAINS))?;
+                let dark = self.dark_reference(w, (level_gains, tables::DARK_OFFSETS))?;
                 (dark.clone(), dark)
             }
             BlackReference::Exact => {
                 let white_dark = self.dark_reference(w, white_codes)?;
-                (white_dark, self.dark_reference(w, (image_offs, tables::LAMP_GAINS))?)
+                (white_dark, self.dark_reference(w, (image_gains, tables::LAMP_OFFSETS))?)
             }
         };
 
@@ -382,7 +392,7 @@ impl<T: Transport> Device<T> {
         // Wait for the lamp to be lit and steady (< 2%), at most 10 s; the
         // unity table goes up afterwards since strip data lands in the same RAM.
         self.lamp_on()?;
-        self.set_fe_codes(level_offs, tables::LAMP_GAINS)?;
+        self.set_fe_codes(level_gains, tables::LAMP_OFFSETS)?;
         let mut prev = 0.0;
         for i in 0..20 {
             let peak = self.afe_strip_peak()?;
@@ -413,7 +423,7 @@ impl<T: Transport> Device<T> {
         self.asic.write_ahb(AHB_SHADING, &measured)?;
         self.asic.write(REG_02, 0x00)?;
 
-        self.set_fe_codes(image_offs, tables::LAMP_GAINS)?;
+        self.set_fe_codes(image_gains, tables::LAMP_OFFSETS)?;
 
         // Depth back to 8-bit registers before the feeds.
         self.asic.write(REG_DEPTH_A, 0x17)?;
@@ -444,6 +454,147 @@ impl<T: Transport> Device<T> {
         let m = channel_means_planar(&self.acquire_afe_strip(false)?, afe_strip_pixels(false));
         Ok(m.into_iter().fold(0.0, f64::max))
     }
+}
+
+/// Wait after switching the infrared LED on before the AFE strips, and before
+/// the dark and white strips.
+const IR_LIGHT_SETTLE: Duration = Duration::from_millis(300);
+const IR_DARK_SETTLE: Duration = Duration::from_millis(500);
+const IR_WHITE_SETTLE: Duration = Duration::from_millis(500);
+
+impl<T: Transport> Device<T> {
+    /// Calibration of an infrared pass (pyopticfilm Gl128.run_afe_search() and
+    /// run_asic_shading() with the infrared method): front end codes searched
+    /// under the infrared LED, a dark strip, then a white strip read through a
+    /// unity shading table with dark terms of 0. The image pass then runs
+    /// without ASIC shading (DVDSET off), and the white strip flattens it on
+    /// the host. Leaves the LED on and the front end at the searched codes,
+    /// and returns the white strip per column as the mean of the three
+    /// channels (the LED lights all three alike). The carriage must be at
+    /// home; the white strip moves it out, as for colour.
+    pub fn calibrate_infrared(&mut self, w: &ShadingWindow) -> Result<Vec<u32>> {
+        if !self.asic.status_reliable()?.at_home() {
+            bail!("infrared calibration needs the carriage at home; power-cycle the scanner and retry");
+        }
+        self.write_sensor_regs(true)?;
+        self.upload_calibration_tables()?;
+        self.light = crate::device::Light::Infrared;
+        self.lamp_on()?;
+        self.asic.write(0xa7, 0x01)?;
+        self.asic.write(0xa9, 0x01)?;
+        self.asic.sleep(IR_LIGHT_SETTLE);
+        let (gains, offsets) = self.search_infrared_frontend()?;
+
+        self.lamp_off()?;
+        self.asic.sleep(IR_DARK_SETTLE);
+        let dark = average_columns(&self.acquire_shading_strip(w, false)?, w.pixels, SHADING_LINES);
+        let dark_mean = dark.iter().map(|p| f64::from(p[0] + p[1] + p[2]) / 3.0).sum::<f64>() / dark.len().max(1) as f64;
+        log::info!("infrared dark strip mean={dark_mean:.0} (not used: the table's dark terms are 0)");
+
+        self.lamp_on()?;
+        self.asic.sleep(IR_WHITE_SETTLE);
+        self.reset_stationary_scan_engine()?;
+        let n = w.pixels as usize;
+        let unity = pack_shading_table(&vec![[0; 3]; n], &vec![[SHADING_GAIN_UNITY; 3]; n], declared_shading_size(w.pixels))?;
+        self.asic.write_ahb(AHB_SHADING, &unity)?;
+        self.set_fe_codes(gains, offsets)?;
+        self.upload_image_exposure_tables(w.asic_dpi, 1.0)?;
+        let white_raw = self.acquire_shading_strip(w, true)?;
+        let white: Vec<u32> =
+            average_columns(&white_raw, w.pixels, SHADING_LINES).iter().map(|p| (p[0] + p[1] + p[2] + 1) / 3).collect();
+        self.asic.write(REG_02, 0x00)?;
+        // Depth back to 8-bit registers before the feeds.
+        self.asic.write(REG_DEPTH_A, 0x17)?;
+        self.asic.write(REG_DEPTH_A, 0x1f)?;
+        check_infrared_white(&white)?;
+        Ok(white)
+    }
+
+    /// The front end codes for infrared, as encoded register values:
+    /// 1. gains 0, offsets that put optical black at IR_PRE_OFFSET_BLACK;
+    /// 2. a wide strip at those codes, and per channel the PGA gain that
+    ///    brings its level to IR_WHITE_TARGETS;
+    /// 3. under those gains, offsets that put optical black at IR_BLACK_TARGET.
+    fn search_infrared_frontend(&mut self) -> Result<([u16; 3], [u16; 3])> {
+        let zero = [0; 3];
+        // The first strip after the sensor sat idle reads high black: discard it.
+        self.set_fe_codes(zero, [tables::AFE_OFFSET_PROBE[0]; 3])?;
+        self.acquire_afe_strip(false)?;
+        let pre = self.black_offsets(zero, tables::IR_PRE_OFFSET_BLACK, tables::IR_FALLBACK_PRE_OFFSETS)?;
+        self.set_fe_codes(zero, pre.map(encode_offset))?;
+        let means = channel_means_chunky(&self.acquire_afe_strip(true)?, afe_strip_pixels(true));
+        let gains = [0, 1, 2].map(|c| gain_code(means[c], tables::IR_WHITE_TARGETS[c]));
+        let offsets = self.black_offsets(gains, tables::IR_BLACK_TARGET, tables::IR_FALLBACK_OFFSETS)?;
+        log::info!("infrared front end: pre-offsets {pre:?}, wide means {means:.0?}, gains {gains:?}, offsets {offsets:?}");
+        let offsets = offsets.map(encode_offset);
+        self.set_fe_codes(gains, offsets)?;
+        Ok((gains, offsets))
+    }
+
+    /// Signed offsets that put optical black at `target` under `gains`, from
+    /// narrow strips at the two probe offsets; `fallback` per channel when the
+    /// probe barely moves it.
+    fn black_offsets(&mut self, gains: [u16; 3], target: f64, fallback: [i32; 3]) -> Result<[i32; 3]> {
+        let [low, high] = tables::AFE_OFFSET_PROBE;
+        let mut black = [[0.0; 3]; 2];
+        for (k, code) in [low, high].into_iter().enumerate() {
+            self.set_fe_codes(gains, [code; 3])?;
+            black[k] = optical_black_means(&self.acquire_afe_strip(false)?);
+        }
+        Ok(std::array::from_fn(|c| {
+            let per_code = (black[1][c] - black[0][c]) / f64::from(high - low);
+            if per_code < tables::AFE_MIN_COUNTS_PER_OFFSET {
+                log::warn!("infrared offset probe: channel {c} black {:.0} -> {:.0}, using {}", black[0][c], black[1][c], fallback[c]);
+                return fallback[c];
+            }
+            let value = f64::from(low) + (target - black[0][c]) / per_code;
+            (value.round() as i32).clamp(-tables::AFE_OFFSET_MAX, tables::AFE_OFFSET_MAX)
+        }))
+    }
+}
+
+/// Rejects a white strip too dim, mostly clipped, or with dropped columns.
+fn check_infrared_white(white: &[u32]) -> Result<()> {
+    let n = white.len().max(1) as f64;
+    let mean = white.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let clipped = white.iter().filter(|&&v| v > tables::IR_WHITE_CLIP_LEVEL).count() as f64;
+    let zero = white.iter().filter(|&&v| v == 0).count();
+    log::info!("infrared white strip mean={mean:.0} min={:?} max={:?}", white.iter().min(), white.iter().max());
+    if mean < tables::IR_WHITE_MEAN_MIN {
+        bail!("infrared white strip too dim (mean {mean:.0})");
+    }
+    if clipped >= tables::IR_WHITE_CLIP_FRACTION * n {
+        bail!("infrared white strip clipped ({clipped} of {} columns)", white.len());
+    }
+    if zero > (white.len() / 20).max(8) {
+        bail!("infrared white strip has {zero} empty columns");
+    }
+    Ok(())
+}
+
+/// PGA gain code that brings a level read at gain 0 to `target`: the inverse
+/// of the front end's gain law, gain = 6 / (6 - 5 * code / 63).
+fn gain_code(mean: f64, target: f64) -> u16 {
+    (75.6 - 75.6 * mean / target).floor().clamp(0.0, f64::from(tables::AFE_GAIN_MAX)) as u16
+}
+
+/// Signed offset to the 9-bit sign-magnitude front end code.
+fn encode_offset(value: i32) -> u16 {
+    let v = value.clamp(-tables::AFE_OFFSET_MAX, tables::AFE_OFFSET_MAX);
+    if v < 0 { 0x100 | (-v) as u16 } else { v as u16 }
+}
+
+/// Mean R/G/B of a chunky 16-bit strip (RGBRGB...).
+fn channel_means_chunky(strip: &[u8], pixels: u32) -> [f64; 3] {
+    let n = (pixels as usize).min(strip.len() / 6).max(1);
+    [0, 1, 2].map(|c| (0..n).map(|x| f64::from(u16_at(strip, x * 6 + c * 2))).sum::<f64>() / n as f64)
+}
+
+/// Mean R/G/B of the optical-black columns of a narrow AFE strip.
+fn optical_black_means(strip: &[u8]) -> [f64; 3] {
+    let cols = tables::AFE_OPTICAL_BLACK;
+    let n = cols.len() as f64;
+    [0, 1, 2].map(|c| cols.clone().map(|x| f64::from(u16_at(strip, x * 6 + c * 2))).sum::<f64>() / n)
 }
 
 pub fn afe_strip_pixels(wide: bool) -> u32 {
@@ -603,5 +754,16 @@ mod tests {
     #[test]
     fn shading_size_matches_sane_1200_strip() {
         assert_eq!(declared_shading_size(1724), 21016);
+    }
+
+    #[test]
+    fn front_end_codes() {
+        assert_eq!(encode_offset(-31), 0x11f);
+        assert_eq!(encode_offset(15), 15);
+        assert_eq!(encode_offset(-400), 0x1ff);
+        // The gain law: a level at the target needs no gain, half of it ~2x.
+        assert_eq!(gain_code(52313.0, 52313.0), 0);
+        assert_eq!(gain_code(26000.0, 52313.0), 38);
+        assert_eq!(gain_code(1.0, 52313.0), 63);
     }
 }

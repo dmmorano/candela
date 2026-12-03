@@ -35,6 +35,7 @@ fn scan_ops_match_sane_1200_strip() {
         sampling: Sampling::Double,
         exposure: 1.0,
         black: BlackReference::Standard,
+        infrared: None,
     };
     let scan = scanner.scan(&req, |_| {}).unwrap();
     scanner.close().unwrap();

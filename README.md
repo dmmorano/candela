@@ -4,9 +4,16 @@ Scanning with a Plustek OpticFilm 8200i SE (USB `07b3:1825`, Genesys GL128).
 
 - `crates/opticfilm`: native Rust driver over USB ([nusb](https://github.com/kevinmehall/nusb),
   no libusb or SANE needed). Ported from SANE's genesys backend (GL128 support,
-  sane-backends a749ae7f5), so it is GPL-2.0-or-later. Also builds the
+  sane-backends a749ae7f5, GPL-2.0-or-later), with the infrared pass ported
+  from [pyopticfilm](https://github.com/jboneng/pyopticfilm) (GPL-3.0-or-later),
+  so it is GPL-3.0-or-later, as is the app that links it. Also builds the
   `filmscan` command-line tool (the default `cli` feature).
-- `crates/candela`: Candela, the desktop app (egui): settings, last-scan viewer, batches, scanner buttons.
+- `crates/candela`: Candela, the desktop app (egui): settings, last-scan viewer,
+  batches, scanner buttons. Its `ir` module removes dust and scratches using an
+  infrared pass (divide by the infrared transmission, fill, or both), with the
+  infrared at full or reduced resolution; the `candela-ir` tool runs it on RGBI
+  TIFFs: `candela-ir scan.tif -o clean.tif [--mode smart|attenuate|fill] [--ir-downscale 3]`.
+  The infrared comes from the driver's infrared pass.
 
 ## App
 
@@ -31,9 +38,22 @@ target.nosync/release/candela
   removed and stretched; a viewing aid only).
 - **Names:** a template such as `roll12-{n:03}`; tokens `{n}`, `{n:04}`,
   `{frame}`, `{date}`, `{time}`, `{dpi}`. Files are 16-bit RGB TIFFs.
-- **File gamma:** 1.0 by default (the linear scan data), or 1.8 / 2.2 for tools
-  that expect gamma-encoded scans. Applied when the file is written; the scan
-  itself is the same.
+- **Infrared cleanup:** an infrared pass after each frame, then Smart
+  (fill dust and scratches with the surrounding film's grain, correct faint
+  marks), Fill (fill every infrared mark) or Attenuate (experimental: divide
+  by the infrared only; opaque specks stay). Switching modes reprocesses the last scan
+  without rescanning. **Infrared pass** picks that pass's resolution, from the
+  scan's down to 150 dpi; the infrared is a few pixels blurrier than the
+  colour at 3600 dpi anyway, so a third of it loses little.
+- **Output:** any of the processed scan (after infrared cleanup and
+  processing), the raw scan (as scanned, linear) and the infrared pass, each with
+  its own folder and name template (`scan-{n:04}`, `scan-raw-{n:04}`,
+  `scan-ir-{n:04}` by default; a `/` makes subfolders, e.g.
+  `{date}/scan-{n:04}`, created when saving); a frame's files share its
+  number. Changing the cleanup mode rewrites only the processed file.
+- **Processing:** the gamma of the processed file: 1.0 by default (the linear
+  scan data), or 1.8 / 2.2 for tools that expect gamma-encoded scans. Applied
+  when the file is written; the scan itself is the same.
 
 ## Rust
 
@@ -48,6 +68,7 @@ target.nosync/release/filmscan scan -r 3600 --fast           # ~2x faster image 
 target.nosync/release/filmscan scan -r 3600 -e auto          # longest exposure that does not clip (less noise)
 target.nosync/release/filmscan scan -e 1.5                  # fixed exposure factor (0.75-4)
 target.nosync/release/filmscan scan --exact-black          # experimental black reference
+target.nosync/release/filmscan scan -r 3600 --ir 1200      # plus an infrared pass, saved as <output>-ir.tif
 target.nosync/release/filmscan simulate -r 1200 --trace ops.trace   # no hardware
 ```
 

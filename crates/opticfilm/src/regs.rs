@@ -16,6 +16,9 @@ pub const REG_02_MOTOR_MASK: u8 = REG_02_MTRPWR | REG_02_AGOHOME | REG_02_FASTFE
 pub const REG_03: u16 = 0x03;
 pub const REG_03_XPASEL: u8 = 0x20;
 pub const REG_03_LAMPPWR: u8 = 0x10;
+/// Infrared LED: bit 2 of 0x37 (boots at 0xc0).
+pub const REG_IR: u16 = 0x37;
+pub const REG_IR_LED: u8 = 0x04;
 
 pub const REG_CLRCNT: u16 = 0x0d;
 pub const CLRCNT_ALL: u8 = 0x07;

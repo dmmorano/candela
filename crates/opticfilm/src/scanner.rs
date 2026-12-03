@@ -6,8 +6,8 @@ use crate::calibration::{CalibrationReport, ShadingWindow, scaled};
 use crate::device::Device;
 use crate::error::{Result, bail};
 use crate::exposure::{AutoExposure, auto_exposure};
-use crate::geometry::{self, Sampling, ScanRequest, Session};
-use crate::image::{self, Image};
+use crate::geometry::{self, Infrared, Sampling, ScanRequest, Session};
+use crate::image::{self, Image, InfraredImage};
 use crate::regs::*;
 use crate::tables;
 use crate::trace::Trace;
@@ -28,6 +28,8 @@ pub struct ScanProgress<'a> {
     /// Buffer rows per image line and buffer columns per image pixel.
     pub rows_per_line: f32,
     pub columns_per_pixel: f32,
+    /// The rows are the infrared pass's (its fraction counts that pass).
+    pub infrared: bool,
 }
 
 pub struct Scan {
@@ -35,6 +37,8 @@ pub struct Scan {
     pub calibration: CalibrationReport,
     /// Exposure the image was scanned at.
     pub exposure: f64,
+    /// The infrared pass, when the request asked for one.
+    pub infrared: Option<InfraredImage>,
 }
 
 /// Front-panel buttons.
@@ -77,8 +81,17 @@ impl<T: Transport> Scanner<T> {
         Ok(Self { dev })
     }
 
-    /// Scans one frame: calibrate, position, image pass, park.
+    /// Scans one frame: calibrate, position, image pass, park; then the same
+    /// for the infrared pass, if requested.
     pub fn scan(&mut self, req: &ScanRequest, mut progress: impl FnMut(&ScanProgress)) -> Result<Scan> {
+        let mut scan = self.colour_pass(req, &mut progress)?;
+        if let Some(ir) = req.infrared {
+            scan.infrared = Some(self.infrared_pass(req, ir, &mut progress)?);
+        }
+        Ok(scan)
+    }
+
+    fn colour_pass(&mut self, req: &ScanRequest, progress: &mut impl FnMut(&ScanProgress)) -> Result<Scan> {
         let session = geometry::session(req)?;
         geometry::check_travel(&session)?;
         self.dev.asic.usb.pause_buttons();
@@ -88,15 +101,7 @@ impl<T: Transport> Scanner<T> {
             bail!("the carriage is not at home; power-cycle the scanner");
         }
         dev.write_frontend()?;
-        let window = ShadingWindow {
-            strpixel: session.pixel_startx,
-            endpixel: session.pixel_endx,
-            dpiset: session.mode.register_dpiset,
-            asic_dpi: session.asic_dpi(),
-            pixels: session.row_pixels.max(1),
-            timing: tables::timing(session.mode, session.window_width()),
-        };
-        let calibration = dev.calibrate(&window, req.black)?;
+        let calibration = dev.calibrate(&shading_window(&session), req.black)?;
         dev.position_for_image(&session, geometry::feed2_steps(session.tl_y_mm))?;
 
         // From here the image pass is armed to park; park on any error.
@@ -104,17 +109,57 @@ impl<T: Transport> Scanner<T> {
         if session.exposure != 1.0 {
             self.dev.upload_shading_for_exposure(&calibration, session.exposure)?;
         }
-        let raw = match self.image_pass(&session, &mut progress) {
+        let raw = self.image_pass_and_park(&session, false, progress)?;
+        Ok(Scan { image: image::assemble(&raw, &session), calibration, exposure: session.exposure, infrared: None })
+    }
+
+    /// Infrared pass of the same area (pyopticfilm session_gl128 multi-pass
+    /// with infrared): calibration under the LED, positioning, an image pass
+    /// without ASIC shading, park. The white lamp is selected again after it.
+    fn infrared_pass(
+        &mut self,
+        req: &ScanRequest,
+        ir: Infrared,
+        progress: &mut impl FnMut(&ScanProgress),
+    ) -> Result<InfraredImage> {
+        let ir_req = ScanRequest { dpi: ir.dpi, sampling: ir.sampling, exposure: 1.0, infrared: None, ..*req };
+        let session = geometry::session(&ir_req)?;
+        geometry::check_travel(&session)?;
+        let result = self.infrared_image(&session, progress);
+        let restore = self.dev.select_white_light();
+        let image = result?;
+        restore?;
+        Ok(image)
+    }
+
+    fn infrared_image(&mut self, session: &Session, progress: &mut impl FnMut(&ScanProgress)) -> Result<InfraredImage> {
+        if !self.dev.asic.status_reliable()?.at_home() {
+            bail!("the carriage is not at home after the colour pass; power-cycle the scanner");
+        }
+        let white = self.dev.calibrate_infrared(&shading_window(session))?;
+        self.dev.position_for_image(session, geometry::feed2_steps(session.tl_y_mm))?;
+        let raw = self.image_pass_and_park(session, true, progress)?;
+        Ok(image::assemble_infrared(&raw, session, &white))
+    }
+
+    /// The image pass, then park; on an error, park and return the error.
+    fn image_pass_and_park(
+        &mut self,
+        s: &Session,
+        infrared: bool,
+        progress: &mut impl FnMut(&ScanProgress),
+    ) -> Result<Vec<u8>> {
+        let raw = match self.image_pass(s, infrared, progress) {
             Ok(raw) => raw,
             Err(e) => {
-                if let Err(park) = self.end_image_pass(&session) {
+                if let Err(park) = self.end_image_pass(s) {
                     log::error!("park after failed scan also failed: {park}");
                 }
                 return Err(e);
             }
         };
-        self.end_image_pass(&session)?;
-        Ok(Scan { image: image::assemble(&raw, &session), calibration, exposure: session.exposure })
+        self.end_image_pass(s)?;
+        Ok(raw)
     }
 
     /// Scans with auto exposure: a quick preview of the same area (300 dpi,
@@ -125,7 +170,7 @@ impl<T: Transport> Scanner<T> {
         headroom: f64,
         progress: impl FnMut(&ScanProgress),
     ) -> Result<(Scan, AutoExposure)> {
-        let preview_req = ScanRequest { dpi: 300, sampling: Sampling::Single, exposure: 1.0, ..*req };
+        let preview_req = ScanRequest { dpi: 300, sampling: Sampling::Single, exposure: 1.0, infrared: None, ..*req };
         let preview = self.scan(&preview_req, |_| {})?;
         let auto = auto_exposure(&preview.image, &preview.calibration, headroom, 0.05);
         let scan = self.scan(&ScanRequest { exposure: auto.exposure, ..*req }, progress)?;
@@ -156,9 +201,10 @@ impl<T: Transport> Scanner<T> {
         Ok(())
     }
 
-    fn image_pass(&mut self, s: &Session, progress: &mut impl FnMut(&ScanProgress)) -> Result<Vec<u8>> {
+    /// Without ASIC shading for infrared: the host flattens that pass.
+    fn image_pass(&mut self, s: &Session, infrared: bool, progress: &mut impl FnMut(&ScanProgress)) -> Result<Vec<u8>> {
         let dev = &mut self.dev;
-        setup_image_regs(dev, s);
+        setup_image_regs(dev, s, !infrared);
         dev.upload_image_exposure_tables(s.asic_dpi(), s.exposure)?;
         dev.asic.write_shadow()?;
 
@@ -190,6 +236,7 @@ impl<T: Transport> Scanner<T> {
                 total_rows: s.buffer_rows as usize,
                 rows_per_line: s.buffer_rows as f32 / s.lines as f32,
                 columns_per_pixel: s.row_pixels as f32 / s.pixels as f32,
+                infrared,
             });
         }
         Ok(raw)
@@ -201,14 +248,28 @@ impl<T: Transport> Scanner<T> {
     }
 }
 
+/// Shading window of a pass: its window at the ASIC's dpi.
+fn shading_window(s: &Session) -> ShadingWindow {
+    ShadingWindow {
+        strpixel: s.pixel_startx,
+        endpixel: s.pixel_endx,
+        dpiset: s.mode.register_dpiset,
+        asic_dpi: s.asic_dpi(),
+        pixels: s.row_pixels.max(1),
+        timing: tables::timing(s.mode, s.window_width()),
+    }
+}
+
 /// Image pass registers into the shadow (init_regs_for_scan_session()).
-fn setup_image_regs<T: Transport>(dev: &mut Device<T>, s: &Session) {
+/// `shading`: the ASIC applies the uploaded shading table (DVDSET).
+fn setup_image_regs<T: Transport>(dev: &mut Device<T>, s: &Session, shading: bool) {
     let a = &mut dev.asic;
     for &(addr, value) in tables::SENSOR_REGS {
         a.shadow.insert(addr, value);
     }
-    // SHDAREA, DVDSET (the ASIC applies the shading table); SCAN set by begin.
-    let r01 = ((0x22 | REG_01_SHDAREA) & !REG_01_SCAN & !REG_01_STAGGER) | REG_01_DVDSET;
+    // SHDAREA, DVDSET when shading; SCAN set by begin.
+    let r01 = (0x22 | REG_01_SHDAREA) & !REG_01_SCAN & !REG_01_STAGGER & !REG_01_DVDSET;
+    let r01 = if shading { r01 | REG_01_DVDSET } else { r01 };
     a.shadow.insert(REG_01, r01);
     // Motor on, park at the end of the pass.
     a.shadow.insert(REG_02, REG_02_MTRPWR | REG_02_AGOHOME);

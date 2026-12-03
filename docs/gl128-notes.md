@@ -78,7 +78,7 @@ Clear-film white after calibration: R/G/B means ~47k/53k/55k, max
 
 ## Black reference (`BlackReference`)
 - `Standard` (default, SANE's calibration): dark is measured with the dark
-  gains and shading offsets, the image uses the lamp gains and offsets + 2/3/3.
+  offsets and shading gains, the image uses the lamp offsets and gains + 2/3/3.
   Black sits ~1% of full scale up at k = 1 and moves as 1/k (densest green
   patch: 919 at k = 1, 516 at k = 3). In the densest patches blue reads 0 at
   k <= 1: the dark reference is ~1400 output counts above blue's black.
@@ -92,3 +92,27 @@ Clear-film white after calibration: R/G/B means ~47k/53k/55k, max
 ## Timing registers
 EXPOSURE and LPERIOD are always scaled together: EXPOSURE below the stationary
 AFE strip's LPERIOD makes that strip hang (status 0xcd) until a power cycle.
+
+## Infrared pass (`ScanRequest::infrared`)
+Ported from pyopticfilm. After the colour pass parks:
+1. The infrared LED (0x37 bit 2) on, white lamp off (0x03 = 0x20).
+2. Front end search under the LED: gains 0 with offsets that put optical
+   black (narrow strip columns 2-55) at 48; a wide strip, and per channel the
+   gain code floor(75.6 - 75.6 x level / target) for targets ~52.3-52.6k;
+   offsets that put optical black at 0 under those gains (two-point probe at
+   offsets 0x80 and 0xff).
+3. LED off, a dark strip (logged only), LED on, a white strip through a unity
+   table with dark terms of 0, carriage moving, as the colour white strip.
+4. Positioning feeds and an image pass under the LED without ASIC shading
+   (DVDSET off), park, LED off (0x37 = 0xc0).
+5. On the host: each buffer column divided by the white strip (box-smoothed
+   over ~5% of the width), then the mean of the three channels.
+
+The pass runs at exposure 1.0, at its own resolution and sampling.
+
+On hardware (8200i SE, 3600 dpi): the front end strips read chunky, as the
+colour strips (wide means ~48.7k / 41.8k / 44.8k before the gain search);
+white strip ~52.5k, dark strip 0. The infrared image lands about 5.6 px
+(3600 dpi) above the colour image and ~0.8 px across, and is blurrier, by a
+Gaussian of sigma ~3.5 px at 3600 dpi; dust removal registers and allows for
+both. Fingerprints show more in the infrared than in the colour.

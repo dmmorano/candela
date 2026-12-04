@@ -1,6 +1,6 @@
-//! A colour + infrared scan against the simulated scanner: the colour pass's
-//! USB ops are those of a colour-only scan, the infrared pass runs under the
-//! LED without ASIC shading, and the LED is off afterwards.
+//! A color + infrared scan against the simulated scanner: the color pass's
+//! USB ops are those of a color-only scan, the infrared pass runs under the
+//! LED without ASIC shading, and the LED is off afterward.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -40,18 +40,18 @@ fn scan(infrared: Option<Infrared>) -> (opticfilm::Scan, Vec<String>) {
 }
 
 #[test]
-fn infrared_pass_follows_an_unchanged_colour_pass() {
-    let (colour, colour_ops) = scan(None);
+fn infrared_pass_follows_an_unchanged_color_pass() {
+    let (color, color_ops) = scan(None);
     let (both, ops) = scan(Some(Infrared { dpi: 1200, sampling: Sampling::Single }));
 
-    // Everything before close is the colour pass, op for op.
-    let before_close = colour_ops.len() - 1;
-    assert_eq!(ops[..before_close], colour_ops[..before_close]);
+    // Everything before close is the color pass, op for op.
+    let before_close = color_ops.len() - 1;
+    assert_eq!(ops[..before_close], color_ops[..before_close]);
     let ir_ops = &ops[before_close..];
 
     let ir = both.infrared.expect("infrared image");
-    assert_eq!((ir.width, ir.height), (colour.image.width, colour.image.height));
-    assert_eq!(both.image.data, colour.image.data);
+    assert_eq!((ir.width, ir.height), (color.image.width, color.image.height));
+    assert_eq!(both.image.data, color.image.data);
 
     let led_on = ir_ops.iter().position(|l| l == "W 0x37 0xc4").expect("LED on");
     let last_37 = ir_ops.iter().rposition(|l| l.starts_with("W 0x37 ")).unwrap();
@@ -69,4 +69,27 @@ fn quick_infrared_pass_is_smaller() {
     let ir = both.infrared.unwrap();
     assert_eq!(ir.dpi, 300);
     assert!(ir.width * 4 <= both.image.width + 4 && ir.width * 4 + 8 >= both.image.width);
+}
+
+#[test]
+fn second_infrared_pass_reuses_the_front_end() {
+    let buf = SharedBuf::default();
+    let mut scanner =
+        Scanner::with_transport(SimTransport::default(), Trace::to(Box::new(buf.clone()))).unwrap();
+    let req = ScanRequest {
+        dpi: 600,
+        area: Area::FULL_FRAME,
+        sampling: Sampling::Single,
+        exposure: 1.0,
+        black: Default::default(),
+        infrared: Some(Infrared { dpi: 600, sampling: Sampling::Single }),
+    };
+    let ops = || buf.0.lock().unwrap().len();
+    scanner.scan(&req, |_| {}).unwrap();
+    let first = ops();
+    scanner.scan(&req, |_| {}).unwrap();
+    let second = ops() - first;
+    scanner.close().unwrap();
+    // The second frame skips the infrared front end search.
+    assert!(second < first, "first scan {first} bytes of ops, second {second}");
 }

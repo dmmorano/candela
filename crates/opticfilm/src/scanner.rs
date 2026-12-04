@@ -20,7 +20,7 @@ const DATA_TIMEOUT: Duration = Duration::from_secs(70);
 pub struct ScanProgress<'a> {
     pub fraction: f32,
     /// New buffer rows: 16-bit little-endian RGB, `row_pixels` per row, in the
-    /// scanner's order (mirrored in X relative to the saved image; colour
+    /// scanner's order (mirrored in X relative to the saved image; color
     /// channels a few rows apart).
     pub rows: &'a [u8],
     pub row_pixels: usize,
@@ -84,14 +84,14 @@ impl<T: Transport> Scanner<T> {
     /// Scans one frame: calibrate, position, image pass, park; then the same
     /// for the infrared pass, if requested.
     pub fn scan(&mut self, req: &ScanRequest, mut progress: impl FnMut(&ScanProgress)) -> Result<Scan> {
-        let mut scan = self.colour_pass(req, &mut progress)?;
+        let mut scan = self.color_pass(req, &mut progress)?;
         if let Some(ir) = req.infrared {
             scan.infrared = Some(self.infrared_pass(req, ir, &mut progress)?);
         }
         Ok(scan)
     }
 
-    fn colour_pass(&mut self, req: &ScanRequest, progress: &mut impl FnMut(&ScanProgress)) -> Result<Scan> {
+    fn color_pass(&mut self, req: &ScanRequest, progress: &mut impl FnMut(&ScanProgress)) -> Result<Scan> {
         let session = geometry::session(req)?;
         geometry::check_travel(&session)?;
         self.dev.asic.usb.pause_buttons();
@@ -101,7 +101,9 @@ impl<T: Transport> Scanner<T> {
             bail!("the carriage is not at home; power-cycle the scanner");
         }
         dev.write_frontend()?;
+        let start = std::time::Instant::now();
         let calibration = dev.calibrate(&shading_window(&session), req.black)?;
+        let calibrated = start.elapsed();
         dev.position_for_image(&session, geometry::feed2_steps(session.tl_y_mm))?;
 
         // From here the image pass is armed to park; park on any error.
@@ -110,6 +112,11 @@ impl<T: Transport> Scanner<T> {
             self.dev.upload_shading_for_exposure(&calibration, session.exposure)?;
         }
         let raw = self.image_pass_and_park(&session, false, progress)?;
+        log::info!(
+            "color pass: calibration {:.1} s, positioning, image pass and park {:.1} s",
+            calibrated.as_secs_f32(),
+            (start.elapsed() - calibrated).as_secs_f32()
+        );
         Ok(Scan { image: image::assemble(&raw, &session), calibration, exposure: session.exposure, infrared: None })
     }
 
@@ -134,11 +141,18 @@ impl<T: Transport> Scanner<T> {
 
     fn infrared_image(&mut self, session: &Session, progress: &mut impl FnMut(&ScanProgress)) -> Result<InfraredImage> {
         if !self.dev.asic.status_reliable()?.at_home() {
-            bail!("the carriage is not at home after the colour pass; power-cycle the scanner");
+            bail!("the carriage is not at home after the color pass; power-cycle the scanner");
         }
+        let start = std::time::Instant::now();
         let white = self.dev.calibrate_infrared(&shading_window(session))?;
+        let calibrated = start.elapsed();
         self.dev.position_for_image(session, geometry::feed2_steps(session.tl_y_mm))?;
         let raw = self.image_pass_and_park(session, true, progress)?;
+        log::info!(
+            "infrared pass: calibration {:.1} s, positioning, image pass and park {:.1} s",
+            calibrated.as_secs_f32(),
+            (start.elapsed() - calibrated).as_secs_f32()
+        );
         Ok(image::assemble_infrared(&raw, session, &white))
     }
 
@@ -175,6 +189,19 @@ impl<T: Transport> Scanner<T> {
         let auto = auto_exposure(&preview.image, &preview.calibration, headroom, 0.05);
         let scan = self.scan(&ScanRequest { exposure: auto.exposure, ..*req }, progress)?;
         Ok((scan, auto))
+    }
+
+    /// The infrared front end's codes (gains, offsets) the last infrared
+    /// calibration used: worth keeping, so a later session need not search
+    /// for them again.
+    pub fn infrared_frontend(&self) -> Option<([u16; 3], [u16; 3])> {
+        self.dev.infrared_codes
+    }
+
+    /// Codes to start from, from an earlier session; the white strip checks
+    /// they still fit, and they are searched for again if not.
+    pub fn set_infrared_frontend(&mut self, codes: Option<([u16; 3], [u16; 3])>) {
+        self.dev.infrared_codes = codes;
     }
 
     /// A front-panel button press since the last poll, if any (non-blocking).

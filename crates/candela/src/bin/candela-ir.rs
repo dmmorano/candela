@@ -17,7 +17,7 @@ use tiff::encoder::{TiffEncoder, colortype};
 struct Cli {
     /// 16-bit linear TIFF: RGBI (four channels), or RGB with --ir.
     input: PathBuf,
-    /// 16-bit greyscale infrared TIFF of the same area, for an RGB input (it
+    /// 16-bit grayscale infrared TIFF of the same area, for an RGB input (it
     /// may be smaller, from a lower-resolution pass).
     #[arg(long)]
     ir: Option<PathBuf>,
@@ -33,13 +33,13 @@ struct Cli {
     /// Reduce the infrared by this factor first, as a quick low-resolution pass would.
     #[arg(long, default_value_t = 1)]
     ir_downscale: usize,
-    /// Use the infrared as it is, without registering it to the colour image.
+    /// Use the infrared as it is, without registering it to the color image.
     #[arg(long)]
     no_register: bool,
     /// Defect threshold, in standard deviations of clean film (higher finds fewer).
     #[arg(long, default_value_t = Options::default().threshold_sigma)]
     threshold: f32,
-    /// Also write the infrared transmission as a 16-bit greyscale TIFF (clean film at 80%).
+    /// Also write the infrared transmission as a 16-bit grayscale TIFF (clean film at 80%).
     #[arg(long)]
     transmission: Option<PathBuf>,
 }
@@ -86,6 +86,7 @@ struct Tiff {
 }
 
 fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let cli = Cli::parse();
     let input = read_tiff(&cli.input)?;
     let (width, height) = (input.width, input.height);
@@ -102,7 +103,7 @@ fn main() -> Result<()> {
         (3, Some(path)) => {
             let ir = read_tiff(path)?;
             if ir.samples != 1 || ir.width > width || ir.height > height {
-                bail!("{}: expected a greyscale TIFF of at most {width}x{height}", path.display());
+                bail!("{}: expected a grayscale TIFF of at most {width}x{height}", path.display());
             }
             (input.data, ir.data, (ir.width, ir.height))
         }
@@ -140,11 +141,11 @@ fn main() -> Result<()> {
         );
     } else {
         eprintln!(
-            "infrared {iw}x{ih} (1/{:.2}), shift ({:.2}, {:.2}) px, noise {:.4}, onset {:.3}, crosstalk {:.3?}, gamma {:.2?}, infrared blur {:.1} px",
-            report.ir_scale, report.shift.0, report.shift.1, report.noise, report.onset, report.crosstalk, report.gamma, report.blur
+            "infrared {iw}x{ih} (1/{:.2}), shift ({:.2}, {:.2}) px from {:?}, noise {:.4}, onset {:.3}, crosstalk {:.3?}, gamma {:.2?}, infrared blur {:.1} px",
+            report.ir_scale, report.shift.0, report.shift.1, report.registered_on, report.noise, report.onset, report.crosstalk, report.gamma, report.blur
         );
         eprintln!(
-            "{} defects repaired, {} px repaired, {} filled; left alone: {} too large, {} not in the colour image, {} image detail",
+            "{} defects repaired, {} px repaired, {} filled; left alone: {} too large, {} not in the color image, {} image detail",
             report.defects,
             report.repaired_pixels,
             report.filled_pixels,
@@ -157,9 +158,9 @@ fn main() -> Result<()> {
     let output = cli.output.as_ref().expect("required without --find-frame");
     write_rgb(output, width, height, &rgb)?;
     if let (Some(path), Some(t)) = (&cli.transmission, &report.transmission) {
-        let grey: Vec<u16> = t.data.iter().map(|&v| (v.clamp(0.0, 1.25) * 52428.0).round() as u16).collect();
+        let gray: Vec<u16> = t.data.iter().map(|&v| (v.clamp(0.0, 1.25) * 52428.0).round() as u16).collect();
         let file = BufWriter::new(File::create(path).with_context(|| format!("creating {}", path.display()))?);
-        TiffEncoder::new(file)?.write_image::<colortype::Gray16>(t.width as u32, t.height as u32, &grey)?;
+        TiffEncoder::new(file)?.write_image::<colortype::Gray16>(t.width as u32, t.height as u32, &gray)?;
     }
     Ok(())
 }
@@ -168,14 +169,14 @@ fn read_tiff(path: &Path) -> Result<Tiff> {
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut decoder = Decoder::new(BufReader::new(file))?.with_limits(Limits::unlimited());
     let (width, height) = decoder.dimensions()?;
-    let colour = decoder.colortype()?;
-    if colour.bit_depth() != 16 {
+    let color = decoder.colortype()?;
+    if color.bit_depth() != 16 {
         bail!("{}: only 16-bit TIFFs are supported", path.display());
     }
     let DecodingResult::U16(data) = decoder.read_image()? else {
         bail!("{}: unexpected sample format", path.display());
     };
-    Ok(Tiff { width: width as usize, height: height as usize, samples: usize::from(colour.num_samples()), data })
+    Ok(Tiff { width: width as usize, height: height as usize, samples: usize::from(color.num_samples()), data })
 }
 
 fn write_rgb(path: &Path, width: usize, height: usize, data: &[u16]) -> Result<()> {

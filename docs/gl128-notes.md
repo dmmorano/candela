@@ -1,4 +1,4 @@
-# OpticFilm 8200i SE (GL128): driver behaviour and measurements
+# OpticFilm 8200i SE (GL128): driver behavior and measurements
 
 The `opticfilm` crate is a port of SANE's genesys GL128 backend (sane-backends
 a749ae7f5). Measurements below are from this scanner over USB 2.0.
@@ -27,6 +27,24 @@ feed-2 START during that deceleration is sometimes dropped, which leaves the
 image ~23 mm short, so feed 2 starts once MOTORENB clears. Frames then sit a
 consistent 0.15-0.3 mm further along than SANE's.
 
+Feed 2 is corrected by where feed 1 really ended (the feed counter after the
+motor stops): FEED1_NOMINAL_STEPS - feed 1, at most 120 steps, so every pass
+ends its feeds on the same step.
+
+Tried and dropped (2026-12-04): the image pass travelling to the frame itself
+(FASTFED and FEEDL in its registers, no separate feeds). FEEDL counts the
+feeds' steps, but the pass carries on 1680 steps at 600 dpi and 382 at 3600
+before reading. It saved ~1 s per pass at 3600 dpi but the following
+calibrations ran ~2 s slower each, so frames took longer overall.
+
+Single-pass RGB+IR (tested and ruled out, 2026-12-04): the 135i (same ASIC)
+alternates visible and infrared lines in one pass ("toggle mode", pyopticfilm
+tables_135i: 0x0C[3:0] = 1, 0x19 bit 3; its IR LED on 0x32 bit 5). On the
+8200i SE, stationary strips at home with those bits set darken *both* lights
+(white LED and the 0x37 IR LED) on alternate lines, and the other lines stay
+black although 0x32 bit 5 is set from boot (0x32 = 0x22): the 8200i SE's IR
+LED is not on the ASIC's second lamp output. Infrared needs its own pass.
+
 Overscan: a scan may start up to 2 mm above the standard window
 (`OVERSCAN_TOP_MM`); that only shortens feed 2. The bottom limit stays at the
 end of the window SANE uses (~25 mm below its top).
@@ -49,7 +67,7 @@ IT8.7/1 transparency target, 3600 dpi full frame, two scans per mode:
 | Full scan | 48.8 s | 28.8 s |
 | Noise (flat dark/mid patches, all channels) | 1x | 1.41-1.45x (sqrt 2) |
 | Vertical scale / offset vs default | | 1.0000 / 0.035 mm |
-| Colour registration, sharpness | | unchanged |
+| Color registration, sharpness | | unchanged |
 
 ## Exposure (`ScanRequest::exposure`, `-e <k|auto>`)
 Calibration runs at exposure 1.0. The image pass runs at k: EXPOSURE, LPERIOD
@@ -57,7 +75,7 @@ and the channel exposure tables x k, shading gains / k, so output stays
 normalized to clear film and image-pass time scales with k. Time and signal are
 proportional down to ~0.75 (the line-timing floor at 3600 dpi).
 
-Noise in the 8 darkest grey-scale patches relative to k = 1 (3600 dpi, scan
+Noise in the 8 darkest gray-scale patches relative to k = 1 (3600 dpi, scan
 pairs):
 
 | k | 0.8 | 1.0 | 1.25 | 1.5 | 2.0 | 3.0 |
@@ -70,7 +88,7 @@ k > (65535 - dark) * 65535 / (white * p).
 
 Auto exposure: preview of the same area (300 dpi, fast, k = 1), 99.9th
 percentile per channel ignoring 5% borders, k = headroom (0.9) x the lowest
-clip point. On the grey scale it picks 1.46 (green clips at 1.62), with the
+clip point. On the gray scale it picks 1.46 (green clips at 1.62), with the
 brightest 0.5% within 1-2% of the k = 1 scan.
 
 Clear-film white after calibration: R/G/B means ~47k/53k/55k, max
@@ -94,15 +112,18 @@ EXPOSURE and LPERIOD are always scaled together: EXPOSURE below the stationary
 AFE strip's LPERIOD makes that strip hang (status 0xcd) until a power cycle.
 
 ## Infrared pass (`ScanRequest::infrared`)
-Ported from pyopticfilm. After the colour pass parks:
+Ported from pyopticfilm. After the color pass parks:
 1. The infrared LED (0x37 bit 2) on, white lamp off (0x03 = 0x20).
 2. Front end search under the LED: gains 0 with offsets that put optical
    black (narrow strip columns 2-55) at 48; a wide strip, and per channel the
    gain code floor(75.6 - 75.6 x level / target) for targets ~52.3-52.6k;
    offsets that put optical black at 0 under those gains (two-point probe at
    offsets 0x80 and 0xff).
-3. LED off, a dark strip (logged only), LED on, a white strip through a unity
-   table with dark terms of 0, carriage moving, as the colour white strip.
+3. A white strip through a unity table with dark terms of 0, carriage moving,
+   as the color white strip. (pyopticfilm reads a dark strip first, with the
+   LED off; its dark terms are 0, so it is skipped.) The codes of step 2 are
+   searched for once per session and reused while the white strip stays
+   within 12% of its target.
 4. Positioning feeds and an image pass under the LED without ASIC shading
    (DVDSET off), park, LED off (0x37 = 0xc0).
 5. On the host: each buffer column divided by the white strip (box-smoothed
@@ -111,8 +132,8 @@ Ported from pyopticfilm. After the colour pass parks:
 The pass runs at exposure 1.0, at its own resolution and sampling.
 
 On hardware (8200i SE, 3600 dpi): the front end strips read chunky, as the
-colour strips (wide means ~48.7k / 41.8k / 44.8k before the gain search);
+color strips (wide means ~48.7k / 41.8k / 44.8k before the gain search);
 white strip ~52.5k, dark strip 0. The infrared image lands about 5.6 px
-(3600 dpi) above the colour image and ~0.8 px across, and is blurrier, by a
+(3600 dpi) above the color image and ~0.8 px across, and is blurrier, by a
 Gaussian of sigma ~3.5 px at 3600 dpi; dust removal registers and allows for
-both. Fingerprints show more in the infrared than in the colour.
+both. Fingerprints show more in the infrared than in the color.

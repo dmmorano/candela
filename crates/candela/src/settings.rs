@@ -1,8 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use candela::ir::Mode;
 use opticfilm::{Area, BlackReference, Infrared, Sampling, ScanRequest};
 use serde::{Deserialize, Serialize};
+
+use crate::tone::Tone;
 
 /// Which image of a scan the viewer shows.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -128,6 +130,9 @@ pub struct Settings {
     /// Resolution of the infrared pass; None for the scan's. Lower is
     /// faster and weaker on the smallest specks.
     pub ir_dpi: Option<u32>,
+    /// The scanner's infrared front end codes from the last infrared pass,
+    /// so the first one of a session skips their search.
+    pub infrared_frontend: Option<([u16; 3], [u16; 3])>,
     /// What the scanner reads: left, top, width, height in mm, in the film
     /// holder's frame, within `Area::MAX`.
     pub scan_area: [f32; 4],
@@ -150,15 +155,22 @@ pub struct Settings {
     pub processed: OutputFile,
     pub raw: OutputFile,
     pub infrared: OutputFile,
+    /// The folder all output goes in; each file's name may add subfolders.
+    pub output_dir: PathBuf,
     /// The `{n}` of the next frame, shared by its files.
     pub next_number: u32,
     pub batch_frames: u32,
     pub batch_delay_s: f64,
+    /// A sound as each frame of a batch is captured (before it parks), to
+    /// move the carrier on.
+    pub batch_tone: bool,
+    pub tone: Tone,
+    /// A sound when a batch has scanned all its frames.
+    pub done_tone: bool,
+    pub done_sound: Tone,
     pub quickscan: ButtonAction,
     pub intelliscan: ButtonAction,
     /// Settings of earlier versions, read once by `migrate`.
-    #[serde(rename = "output_dir", skip_serializing, deserialize_with = "present")]
-    old_output_dir: Option<PathBuf>,
     #[serde(rename = "name", skip_serializing, deserialize_with = "present")]
     old_name: Option<String>,
     #[serde(rename = "save_infrared", skip_serializing, deserialize_with = "present")]
@@ -227,15 +239,17 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Resul
 #[serde(default)]
 pub struct OutputFile {
     pub enabled: bool,
-    pub dir: PathBuf,
-    /// File name template, see `NAME_HELP`; ".tif" is added.
+    /// File name template, see `NAME_HELP`, in the output folder; ".tif"
+    /// is added.
     pub name: String,
+    /// Its own folder, in earlier versions: read once by `migrate`.
+    #[serde(rename = "dir", skip_serializing, deserialize_with = "present")]
+    old_dir: Option<PathBuf>,
 }
 
 impl Default for OutputFile {
     fn default() -> Self {
-        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-        Self { enabled: false, dir: home.join("Pictures").join("Candela"), name: "scan-{n:04}".into() }
+        Self { enabled: false, name: "scan-{n:04}".into(), old_dir: None }
     }
 }
 
@@ -246,16 +260,16 @@ impl OutputFile {
         out
     }
 
-    /// The file's name for frame `frame` numbered `number`, relative to
-    /// `dir`: a `/` in the template makes subfolders.
+    /// The file's name for frame `frame` numbered `number`, relative to the
+    /// output folder: a `/` in the template makes subfolders.
     pub fn relative(&self, number: u32, frame: u32, dpi: u32) -> String {
         format!("{}.tif", render_name(&self.name, number, frame, dpi).trim_start_matches('/'))
     }
 
-    /// The file for frame `frame` numbered `number`. Subfolders are made
-    /// when it is written.
-    pub fn path(&self, number: u32, frame: u32, dpi: u32) -> PathBuf {
-        self.dir.join(self.relative(number, frame, dpi))
+    /// The file for frame `frame` numbered `number`, in `dir`. Subfolders
+    /// are made when it is written.
+    pub fn path(&self, dir: &Path, number: u32, frame: u32, dpi: u32) -> PathBuf {
+        dir.join(self.relative(number, frame, dpi))
     }
 
     /// Whether the name changes with the number.
@@ -299,6 +313,7 @@ impl Default for Settings {
             exact_black: false,
             dust: DustRemoval::Off,
             ir_dpi: None,
+            infrared_frontend: None,
             scan_area: [Area::MAX.left, Area::MAX.top, Area::MAX.width, Area::MAX.height],
             output_crop: CropMode::Off,
             crop_margin_mm: 0.2,
@@ -310,12 +325,19 @@ impl Default for Settings {
             processed: OutputFile::named(true, ""),
             raw: OutputFile::named(false, "raw"),
             infrared: OutputFile::named(false, "ir"),
+            output_dir: std::env::var_os("HOME")
+                .map_or_else(|| PathBuf::from("."), PathBuf::from)
+                .join("Pictures")
+                .join("Candela"),
             next_number: 1,
             batch_frames: 6,
             batch_delay_s: 10.0,
+            batch_tone: true,
+            tone: Tone::Glass,
+            done_tone: true,
+            done_sound: Tone::Hero,
             quickscan: ButtonAction::ScanOne,
             intelliscan: ButtonAction::Batch,
-            old_output_dir: None,
             old_name: None,
             old_save_infrared: None,
             old_display: None,
@@ -359,13 +381,13 @@ impl Settings {
         }
     }
 
-    /// Settings saved by earlier versions (one folder and name for all
-    /// files) carried over to the per-file outputs.
+    /// Settings saved by earlier versions carried over: one name for all
+    /// files; then a folder per kind of file, of which the processed
+    /// scan's is kept for all.
     pub fn migrate(&mut self) {
-        if let Some(dir) = self.old_output_dir.take() {
-            for out in [&mut self.processed, &mut self.raw, &mut self.infrared] {
-                out.dir = dir.clone();
-            }
+        let dirs = [&mut self.processed, &mut self.raw, &mut self.infrared].map(|o| o.old_dir.take());
+        if let [Some(dir), ..] = dirs {
+            self.output_dir = dir;
         }
         if let Some(name) = self.old_name.take() {
             self.processed.name = name.clone();
@@ -415,7 +437,7 @@ impl Settings {
         // Names without a number repeat for every frame: written over.
         let numbered = outputs.iter().any(|o| o.numbered());
         let mut number = self.next_number;
-        while numbered && outputs.iter().any(|o| o.path(number, frame, self.dpi).exists()) {
+        while numbered && outputs.iter().any(|o| o.path(&self.output_dir, number, frame, self.dpi).exists()) {
             number += 1;
         }
         self.next_number = number + 1;
@@ -477,11 +499,16 @@ mod tests {
         let mut s: Settings =
             ron::from_str(r#"(output_dir: "/x", name: "roll-{n}", save_infrared: true, display: Negative)"#).unwrap();
         s.migrate();
-        assert_eq!(s.raw.dir, std::path::Path::new("/x"));
+        assert_eq!(s.output_dir, std::path::Path::new("/x"));
         assert_eq!(s.infrared.name, "roll-ir-{n}");
         assert!(s.processed.enabled && !s.raw.enabled && s.infrared.enabled);
         assert!(s.invert);
-        assert_eq!(s.processed.path(7, 1, 3600), std::path::Path::new("/x/roll-7.tif"));
+        assert_eq!(s.processed.path(&s.output_dir, 7, 1, 3600), std::path::Path::new("/x/roll-7.tif"));
+        // A folder per kind of file: the processed scan's for all.
+        let mut dirs: Settings =
+            ron::from_str(r#"(processed: (enabled: true, dir: "/p", name: "a"), raw: (dir: "/r"))"#).unwrap();
+        dirs.migrate();
+        assert_eq!(dirs.output_dir, std::path::Path::new("/p"));
         // A scanned crop becomes the scan area.
         let mut area: Settings =
             ron::from_str("(use_crop: true, crop: (2.0, 1.0, 30.0, 20.0), auto_crop: false)").unwrap();
@@ -501,8 +528,8 @@ mod tests {
 
     #[test]
     fn names_can_make_subfolders() {
-        let out = super::OutputFile { enabled: true, dir: "/x".into(), name: "/roll7/{dpi}/scan-{n:03}".into() };
-        assert_eq!(out.path(5, 1, 3600), std::path::Path::new("/x/roll7/3600/scan-005.tif"));
+        let out = super::OutputFile { enabled: true, name: "/roll7/{dpi}/scan-{n:03}".into(), old_dir: None };
+        assert_eq!(out.path(std::path::Path::new("/x"), 5, 1, 3600), std::path::Path::new("/x/roll7/3600/scan-005.tif"));
     }
 
     #[test]

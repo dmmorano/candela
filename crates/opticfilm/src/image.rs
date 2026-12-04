@@ -1,5 +1,5 @@
 //! Raw buffer rows -> image (genesys build_image_pipeline() for GL128):
-//! CCD unstagger, row-pair average, colour line shift, block average below
+//! CCD unstagger, row-pair average, color line shift, block average below
 //! 600 dpi, crop to the requested width, mirror in X.
 
 use crate::geometry::Session;
@@ -73,7 +73,7 @@ pub struct InfraredImage {
 }
 
 impl InfraredImage {
-    /// Saves as an uncompressed 16-bit greyscale TIFF with the scan resolution.
+    /// Saves as an uncompressed 16-bit grayscale TIFF with the scan resolution.
     pub fn save_tiff(&self, path: &std::path::Path) -> std::io::Result<()> {
         use tiff::encoder::{Rational, TiffEncoder, colortype::Gray16};
         let file = std::io::BufWriter::new(std::fs::File::create(path)?);
@@ -88,7 +88,7 @@ impl InfraredImage {
 /// Infrared pass rows -> infrared image (pyopticfilm flatten_ir_columns()):
 /// each buffer column divided by the white strip, box-smoothed over ~5% of the
 /// width so only the illumination falloff is corrected and the strip's column
-/// noise is not printed into the image; then assembled like a colour pass,
+/// noise is not printed into the image; then assembled like a color pass,
 /// and the mean of the three channels, which the LED lights alike.
 pub fn assemble_infrared(raw: &[u8], s: &Session, white: &[u32]) -> InfraredImage {
     let n = s.row_pixels as usize;
@@ -214,6 +214,24 @@ fn mirror_x(img: &mut Image) {
             for c in 0..3 {
                 row.swap(x * 3 + c, (w - 1 - x) * 3 + c);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    /// `cargo test --release -p opticfilm --lib assemble_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn assemble_timing() {
+        use crate::geometry::{Area, Sampling, ScanRequest, session};
+        for (dpi, sampling) in [(3600, Sampling::Single), (3600, Sampling::Double), (600, Sampling::Single)] {
+            let req = ScanRequest { dpi, area: Area::MAX, sampling, exposure: 1.0, black: Default::default(), infrared: None };
+            let s = session(&req).unwrap();
+            let raw: Vec<u8> = (0..s.raw_bytes()).map(|i| (i * 31 % 251) as u8).collect();
+            let t = std::time::Instant::now();
+            let img = super::assemble(&raw, &s);
+            println!("{dpi} dpi {sampling:?}: {}x{} from {} MB raw in {:.2} s", img.width, img.height, raw.len() >> 20, t.elapsed().as_secs_f32());
         }
     }
 }

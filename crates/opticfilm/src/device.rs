@@ -19,6 +19,8 @@ pub struct Device<T: Transport> {
     pub lamp_warmup_pending: bool,
     /// The light `lamp_on` switches on.
     pub light: Light,
+    /// The infrared front end's gains and offsets, once searched for.
+    pub infrared_codes: Option<([u16; 3], [u16; 3])>,
 }
 
 /// Light source of a pass.
@@ -36,10 +38,11 @@ impl<T: Transport> Device<T> {
             lamp_boot_sequence_pending: false,
             lamp_warmup_pending: false,
             light: Light::White,
+            infrared_codes: None,
         }
     }
 
-    /// Power-on/open initialisation (sanei_genesys_asic_init + asic_boot), then
+    /// Power-on/open initialization (sanei_genesys_asic_init + asic_boot), then
     /// the front end boot values.
     pub fn init(&mut self) -> Result<()> {
         // PWRBIT-style check on 0x06: set once the scanner has been booted

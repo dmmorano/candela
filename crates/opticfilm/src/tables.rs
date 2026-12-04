@@ -12,7 +12,7 @@ pub const X_OFFSET_TA_MM: f32 = 0.43;
 pub const X_SIZE_TA_MM: f32 = 36.58;
 pub const Y_SIZE_TA_MM: f32 = 25.0;
 
-/// Colour line shift at 7200 dpi (R, G, B).
+/// Color line shift at 7200 dpi (R, G, B).
 pub const LD_SHIFT: [u32; 3] = [0, 24, 48];
 
 /// Step type codes for 0xa0 (FULL=0, HALF=1, QUARTER=2, EIGHTH=3).
@@ -231,6 +231,13 @@ pub const FEED2_REGS: &[(u16, u8)] = &[
 pub fn reg_value(table: &[(u16, u8)], addr: u16) -> u8 {
     table.iter().find(|(a, _)| *a == addr).map_or(0, |(_, v)| *v)
 }
+
+/// Where feed 1 ends: it is cut short (FEEDL=1) when its ramp ends, at a
+/// count that varies with USB timing (2294-2346 steps over eight passes).
+/// Feed 2 makes up the difference from this, at most FEED2_CORRECTION_MAX
+/// steps (~0.2 mm), so every pass reaches the same step.
+pub const FEED1_NOMINAL_STEPS: u32 = 2310;
+pub const FEED2_CORRECTION_MAX: u32 = 120;
 
 /// Positioning, in motor steps: first feed, second feed to the window top,
 /// the window's end, and the furthest line an image pass may end on.

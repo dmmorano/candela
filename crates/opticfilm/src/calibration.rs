@@ -306,7 +306,7 @@ impl<T: Transport> Device<T> {
         self.asic.write_ahb(AHB_SLOPE_FAST, &bytes)
     }
 
-    /// ASIC shading for a colour scan: AFE probes, dark strip, unity table,
+    /// ASIC shading for a color scan: AFE probes, dark strip, unity table,
     /// lamp on, white strip, measured table. The carriage must be at home.
     pub fn calibrate(&mut self, w: &ShadingWindow, black: BlackReference) -> Result<CalibrationReport> {
         if !self.asic.status_reliable()?.at_home() {
@@ -314,17 +314,7 @@ impl<T: Transport> Device<T> {
         }
         self.write_sensor_regs(true)?;
 
-        // Second lamp pulse train, once per boot.
-        if self.lamp_boot_sequence_pending {
-            self.asic.write(REG_03, REG_03_XPASEL)?;
-            self.asic.write(REG_DEPTH_A, DEPTH16_A)?;
-            self.set_fe_initial()?;
-            self.asic.sleep(Duration::from_millis(190));
-            self.asic.write(REG_03, 0x00)?;
-            self.asic.sleep(Duration::from_micros(2300));
-            self.lamp_pulses(&[0x20, 0x20, 0x30, 0x20, 0x30])?;
-            self.lamp_boot_sequence_pending = false;
-        }
+        self.lamp_boot_sequence()?;
         let declared = declared_shading_size(w.pixels);
         let level_gains = tables::SHADING_GAINS;
         let image_gains = [0, 1, 2].map(|c| (level_gains[c] + tables::IMAGE_GAIN_DELTA[c]).min(63));
@@ -390,7 +380,7 @@ impl<T: Transport> Device<T> {
         let unity = pack_shading_table(&white_dark, &vec![[SHADING_GAIN_UNITY; 3]; white_dark.len()], declared)?;
 
         // Wait for the lamp to be lit and steady (< 2%), at most 10 s; the
-        // unity table goes up afterwards since strip data lands in the same RAM.
+        // unity table goes up afterward since strip data lands in the same RAM.
         self.lamp_on()?;
         self.set_fe_codes(level_gains, tables::LAMP_OFFSETS)?;
         let mut prev = 0.0;
@@ -431,6 +421,21 @@ impl<T: Transport> Device<T> {
         Ok(report)
     }
 
+    /// Second lamp pulse train, once per boot, before the first strip.
+    fn lamp_boot_sequence(&mut self) -> Result<()> {
+        if self.lamp_boot_sequence_pending {
+            self.asic.write(REG_03, REG_03_XPASEL)?;
+            self.asic.write(REG_DEPTH_A, DEPTH16_A)?;
+            self.set_fe_initial()?;
+            self.asic.sleep(Duration::from_millis(190));
+            self.asic.write(REG_03, 0x00)?;
+            self.asic.sleep(Duration::from_micros(2300));
+            self.lamp_pulses(&[0x20, 0x20, 0x30, 0x20, 0x30])?;
+            self.lamp_boot_sequence_pending = false;
+        }
+        Ok(())
+    }
+
     /// Re-uploads the shading table for an image pass at `exposure` x the
     /// calibration's: the gains scale by 1/exposure, so output stays
     /// normalized to the clear-film white measured at 1.0.
@@ -456,22 +461,23 @@ impl<T: Transport> Device<T> {
     }
 }
 
-/// Wait after switching the infrared LED on before the AFE strips, and before
-/// the dark and white strips.
+/// Wait after switching the infrared LED on, before the AFE and white strips.
 const IR_LIGHT_SETTLE: Duration = Duration::from_millis(300);
-const IR_DARK_SETTLE: Duration = Duration::from_millis(500);
-const IR_WHITE_SETTLE: Duration = Duration::from_millis(500);
+/// Reused infrared front end codes are kept while the white strip is within
+/// this fraction of its target.
+const IR_CODES_DRIFT: f64 = 0.12;
 
 impl<T: Transport> Device<T> {
     /// Calibration of an infrared pass (pyopticfilm Gl128.run_afe_search() and
     /// run_asic_shading() with the infrared method): front end codes searched
-    /// under the infrared LED, a dark strip, then a white strip read through a
-    /// unity shading table with dark terms of 0. The image pass then runs
+    /// under the infrared LED (once; reused while they fit), then a white
+    /// strip read through a unity shading table with dark terms of 0. A dark
+    /// strip would not be used, so none is read. The image pass then runs
     /// without ASIC shading (DVDSET off), and the white strip flattens it on
     /// the host. Leaves the LED on and the front end at the searched codes,
     /// and returns the white strip per column as the mean of the three
     /// channels (the LED lights all three alike). The carriage must be at
-    /// home; the white strip moves it out, as for colour.
+    /// home; the white strip moves it out, as for color.
     pub fn calibrate_infrared(&mut self, w: &ShadingWindow) -> Result<Vec<u32>> {
         if !self.asic.status_reliable()?.at_home() {
             bail!("infrared calibration needs the carriage at home; power-cycle the scanner and retry");
@@ -483,16 +489,14 @@ impl<T: Transport> Device<T> {
         self.asic.write(0xa7, 0x01)?;
         self.asic.write(0xa9, 0x01)?;
         self.asic.sleep(IR_LIGHT_SETTLE);
-        let (gains, offsets) = self.search_infrared_frontend()?;
+        // The front end codes hold while the scanner is on: searched for once,
+        // then reused until the white strip says they no longer fit.
+        let cached = self.infrared_codes;
+        let (gains, offsets) = match cached {
+            Some(codes) => codes,
+            None => self.search_infrared_frontend()?,
+        };
 
-        self.lamp_off()?;
-        self.asic.sleep(IR_DARK_SETTLE);
-        let dark = average_columns(&self.acquire_shading_strip(w, false)?, w.pixels, SHADING_LINES);
-        let dark_mean = dark.iter().map(|p| f64::from(p[0] + p[1] + p[2]) / 3.0).sum::<f64>() / dark.len().max(1) as f64;
-        log::info!("infrared dark strip mean={dark_mean:.0} (not used: the table's dark terms are 0)");
-
-        self.lamp_on()?;
-        self.asic.sleep(IR_WHITE_SETTLE);
         self.reset_stationary_scan_engine()?;
         let n = w.pixels as usize;
         let unity = pack_shading_table(&vec![[0; 3]; n], &vec![[SHADING_GAIN_UNITY; 3]; n], declared_shading_size(w.pixels))?;
@@ -506,7 +510,14 @@ impl<T: Transport> Device<T> {
         // Depth back to 8-bit registers before the feeds.
         self.asic.write(REG_DEPTH_A, 0x17)?;
         self.asic.write(REG_DEPTH_A, 0x1f)?;
-        check_infrared_white(&white)?;
+        let checked = check_infrared_white(&white);
+        let mean = white.iter().map(|&v| f64::from(v)).sum::<f64>() / white.len().max(1) as f64;
+        let target = tables::IR_WHITE_TARGETS.iter().sum::<f64>() / 3.0;
+        self.infrared_codes = (checked.is_ok() && (mean / target - 1.0).abs() <= IR_CODES_DRIFT).then_some((gains, offsets));
+        if cached.is_some() && self.infrared_codes.is_none() {
+            log::info!("infrared front end: white strip {mean:.0} is off target {target:.0}; searching again next time");
+        }
+        checked?;
         Ok(white)
     }
 

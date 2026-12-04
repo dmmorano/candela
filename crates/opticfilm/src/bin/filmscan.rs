@@ -52,7 +52,7 @@ struct ScanArgs {
     #[arg(short, long, default_value_t = 1.0)]
     gamma: f64,
     /// Also scan infrared (for dust removal), at this resolution (default: the
-    /// colour resolution), in fast mode; saved as <output>-ir.tif.
+    /// color resolution), in fast mode; saved as <output>-ir.tif.
     #[arg(long, num_args = 0..=1, default_missing_value = "0", value_parser = parse_ir_dpi)]
     ir: Option<u32>,
     /// Output TIFF (default: ./scan-<timestamp>.tif).
@@ -112,7 +112,7 @@ fn parse_exposure(s: &str) -> Result<Exposure, String> {
     }
 }
 
-/// A supported resolution, or 0 for the colour pass's.
+/// A supported resolution, or 0 for the color pass's.
 fn parse_ir_dpi(s: &str) -> Result<u32, String> {
     if s == "0" { Ok(0) } else { parse_dpi(s) }
 }

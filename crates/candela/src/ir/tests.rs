@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Per channel colour loss relative to infrared loss in the synthetic dust.
+/// Per channel color loss relative to infrared loss in the synthetic dust.
 const GAMMA_TRUE: [f32; 3] = [1.3, 1.15, 1.0];
 
 struct Rng(u64);

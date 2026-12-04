@@ -33,7 +33,7 @@ impl Plane {
         Plane { width: self.width, height: self.height, data: self.data.par_iter().map(|&v| f(v)).collect() }
     }
 
-    /// Bilinear sample at pixel coordinates (pixel centres on integers),
+    /// Bilinear sample at pixel coordinates (pixel centers on integers),
     /// clamped to the edges.
     pub fn sample(&self, x: f32, y: f32) -> f32 {
         let x = x.clamp(0.0, (self.width - 1) as f32);

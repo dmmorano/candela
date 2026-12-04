@@ -1,5 +1,5 @@
 //! Infrared transmission: the fraction of the clean film's infrared each
-//! pixel passes. 1 on clean film, towards 0 where dust or a scratch blocks it.
+//! pixel passes. 1 on clean film, toward 0 where dust or a scratch blocks it.
 
 use rayon::prelude::*;
 
@@ -22,13 +22,13 @@ pub struct Transmission {
     pub dead: Plane,
     /// Standard deviation of the transmission on clean film.
     pub noise: f32,
-    /// Per colour channel: the exponent of the image's dye density that the
+    /// Per color channel: the exponent of the image's dye density that the
     /// infrared also carries, divided out of `t`.
     pub crosstalk: [f32; 3],
     pub degenerate: bool,
 }
 
-/// Transmission of `ir` (any size), with `rgb` the colour image reduced to the
+/// Transmission of `ir` (any size), with `rgb` the color image reduced to the
 /// same size and registered to it.
 pub fn measure(ir: &Plane, rgb: &[Plane; 3]) -> Transmission {
     let (w, h) = (ir.width, ir.height);
@@ -42,8 +42,8 @@ pub fn measure(ir: &Plane, rgb: &[Plane; 3]) -> Transmission {
     // copy of the image. Its exponents come from ln t against each channel's
     // local log density over clean film; the whole copy is then divided out of
     // the infrared, whose clean level is measured again. The density is taken
-    // with the defects divided out of the colour (v / t), so dust in the
-    // colour is not read as image.
+    // with the defects divided out of the color (v / t), so dust in the
+    // color is not read as image.
     let density: Vec<Plane> = rgb
         .iter()
         .map(|p| Plane::from_fn(w, h, |x, y| p.at(x, y).max(1.0).ln() - t.at(x, y).clamp(0.05, 1.0).ln()))
@@ -91,7 +91,7 @@ fn relative_to_clean(ir: &Plane, block: usize, live: Option<&[bool]>) -> (Plane,
     let film = quantile(&mut levels.clone(), 0.75);
     let live = live.map_or_else(|| levels.iter().map(|&l| l > DEAD_LEVEL * film).collect(), <[bool]>::to_vec);
     // 3x3 median of live blocks, so a block covered by a large defect takes
-    // its neighbours' level.
+    // its neighbors' level.
     let grid = Plane::from_fn(gw, gh, |bx, by| {
         let mut v = Vec::with_capacity(9);
         for y in by.saturating_sub(1)..(by + 2).min(gh) {

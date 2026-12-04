@@ -53,13 +53,13 @@ pub struct ScanRequest {
     /// normalized to clear film, so only noise and clipping change.
     pub exposure: f64,
     pub black: BlackReference,
-    /// An infrared pass of the same area after the colour pass.
+    /// An infrared pass of the same area after the color pass.
     pub infrared: Option<Infrared>,
 }
 
 /// An infrared pass, for dust and scratch removal: its own calibration and
 /// image pass under the infrared LED. It may use a lower resolution than the
-/// colour pass, and always runs at exposure 1.0.
+/// color pass, and always runs at exposure 1.0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Infrared {
     pub dpi: u32,
@@ -223,7 +223,7 @@ pub fn session(req: &ScanRequest) -> Result<Session> {
     })
 }
 
-/// Second positioning feed: from the window top towards its end in
+/// Second positioning feed: from the window top toward its end in
 /// proportion to tl_y.
 pub fn feed2_steps(tl_y_mm: f32) -> u32 {
     let y1 = (tl_y_mm / tables::WINDOW_HEIGHT_MM).clamp(-OVERSCAN_TOP_MM / tables::WINDOW_HEIGHT_MM, 1.0);
@@ -234,7 +234,16 @@ pub fn feed2_steps(tl_y_mm: f32) -> u32 {
 /// Checks the image pass ends before the scan-window end (about 25 mm below
 /// the top of the window).
 pub fn check_travel(session: &Session) -> Result<()> {
-    let feed2 = feed2_steps(session.tl_y_mm);
+    check_travel_from(session, feed2_steps(session.tl_y_mm))
+}
+
+/// Whether the image pass, after a second feed of `feed2` steps, still ends
+/// before the scan-window end.
+pub fn fits_travel(session: &Session, feed2: u32) -> bool {
+    check_travel_from(session, feed2).is_ok()
+}
+
+fn check_travel_from(session: &Session, feed2: u32) -> Result<()> {
     let travel = i64::from(tables::MAX_IMAGE_END_STEPS) - i64::from(feed2);
     let max_lincnt = if travel <= 0 {
         0

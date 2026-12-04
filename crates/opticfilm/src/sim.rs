@@ -11,7 +11,7 @@ use crate::regs::*;
 use crate::usb::Transport;
 
 const FEED_DURATION: Duration = Duration::from_millis(300);
-/// Strip and image data: mid-grey, so the calibration's lamp checks pass.
+/// Strip and image data: mid-gray, so the calibration's lamp checks pass.
 const DATA_BYTE: u8 = 0x80;
 
 pub struct SimTransport {

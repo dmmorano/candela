@@ -44,13 +44,13 @@ target.nosync/release/candela
   by the infrared only; opaque specks stay). Switching modes reprocesses the last scan
   without rescanning. **Infrared pass** picks that pass's resolution, from the
   scan's down to 150 dpi; the infrared is a few pixels blurrier than the
-  colour at 3600 dpi anyway, so a third of it loses little.
+  color at 3600 dpi anyway, so a third of it loses little.
 - **Output:** any of the processed scan (after infrared cleanup and
-  processing), the raw scan (as scanned, linear) and the infrared pass, each with
-  its own folder and name template (`scan-{n:04}`, `scan-raw-{n:04}`,
-  `scan-ir-{n:04}` by default; a `/` makes subfolders, e.g.
-  `{date}/scan-{n:04}`, created when saving); a frame's files share its
-  number. Changing the cleanup mode rewrites only the processed file.
+  processing), the raw scan (as scanned, linear) and the infrared pass, all in
+  one output folder, each with its own name template (`scan-{n:04}`,
+  `scan-raw-{n:04}`, `scan-ir-{n:04}` by default; a `/` makes subfolders,
+  e.g. `raw/scan-raw-{n:04}` or `{date}/scan-{n:04}`, created when saving);
+  a frame's files share its number. Changing the cleanup mode rewrites only the processed file.
 - **Processing:** the gamma of the processed file: 1.0 by default (the linear
   scan data), or 1.8 / 2.2 for tools that expect gamma-encoded scans. Applied
   when the file is written; the scan itself is the same.
@@ -88,4 +88,4 @@ format.
   sometimes comes back at USB 1.1 (~1.1 MB/s; high-dpi scans stall). The Rust
   driver resets the port until the link is USB 2.0 and refuses to scan on USB
   1.1; keep one `Scanner` open per session.
-- Driver behaviour and measurements: [docs/gl128-notes.md](docs/gl128-notes.md).
+- Driver behavior and measurements: [docs/gl128-notes.md](docs/gl128-notes.md).

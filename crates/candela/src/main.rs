@@ -5,6 +5,7 @@ mod display;
 mod help;
 mod settings;
 mod stream;
+mod tone;
 mod worker;
 
 use std::path::{Path, PathBuf};
@@ -15,10 +16,11 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use opticfilm::{Area, EXPOSURE_RANGE, Image, OVERSCAN_TOP_MM, RESOLUTIONS};
 
-use candela::ir::Plane;
+use candela::ir::{Plane, Registration};
 
 use crate::display::Look;
 use crate::settings::{ButtonAction, CropMode, DustRemoval, NAME_HELP, OutputFile, Settings, Source, clamp_area};
+use crate::tone::Tone;
 use crate::worker::{Alignment, Command, Event, ScanResult};
 
 const SETTINGS_KEY: &str = "settings";
@@ -48,7 +50,7 @@ struct View {
     image: Image,
     /// The scan before infrared cleanup; the negative's levels come from it.
     raw: Option<Image>,
-    /// The infrared pass, in grey.
+    /// The infrared pass, in gray.
     infrared: Option<Image>,
     area: Area,
     texture: Option<egui::TextureHandle>,
@@ -58,11 +60,11 @@ struct View {
     saved: Option<Saved>,
     /// The infrared pass coming in: shown linear, whatever is selected.
     streaming_infrared: bool,
-    /// How dust removal laid the infrared over the colour.
+    /// How dust removal laid the infrared over the color.
     alignment: Option<Alignment>,
     /// The processed file's crop, as fractions: left, top, right, bottom.
     output_crop: Option<[f32; 4]>,
-    /// The infrared drawn over the colour for aligning, and whether as red
+    /// The infrared drawn over the color for aligning, and whether as red
     /// marks.
     overlay: Option<(egui::TextureHandle, bool)>,
 }
@@ -76,7 +78,7 @@ struct StripItem {
     files: Vec<PathBuf>,
 }
 
-/// Aligning the infrared over the colour by hand.
+/// Aligning the infrared over the color by hand.
 struct Aligning {
     /// The offset shown, as `Alignment::shift`.
     shift: (f32, f32),
@@ -406,7 +408,7 @@ impl App {
                     .response
                     .on_hover_text(
                         "Resolution of the infrared pass. Lower is a shorter second pass, weaker on the smallest \
-                         specks; the infrared is a few pixels blurrier than the colour at 3600 dpi anyway",
+                         specks; the infrared is a few pixels blurrier than the color at 3600 dpi anyway",
                     );
             }
         });
@@ -490,6 +492,37 @@ impl App {
             ui.add(egui::Slider::new(&mut s.batch_frames, 1..=12).text("frames"));
             ui.add(egui::Slider::new(&mut s.batch_delay_s, 0.0..=60.0).text("s between frames"));
         });
+        ui.horizontal(|ui| {
+            switch(ui, &mut s.batch_tone, "Tone between frames")
+                .on_hover_text("A short sound as soon as a frame is captured, while the scanner parks: move the carrier on");
+            ui.add_enabled_ui(s.batch_tone, |ui| {
+                let before = s.tone;
+                egui::ComboBox::from_id_salt("tone").selected_text(s.tone.label()).show_ui(ui, |ui| {
+                    for tone in Tone::ALL {
+                        ui.selectable_value(&mut s.tone, tone, tone.label());
+                    }
+                });
+                // Choosing one plays it.
+                if s.tone != before {
+                    s.tone.play();
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            switch(ui, &mut s.done_tone, "Sound when done")
+                .on_hover_text("A sound when a batch has scanned and saved all its frames");
+            ui.add_enabled_ui(s.done_tone, |ui| {
+                let before = s.done_sound;
+                egui::ComboBox::from_id_salt("done_sound").selected_text(s.done_sound.label()).show_ui(ui, |ui| {
+                    for tone in Tone::ALL {
+                        ui.selectable_value(&mut s.done_sound, tone, tone.label());
+                    }
+                });
+                if s.done_sound != before {
+                    s.done_sound.play();
+                }
+            });
+        });
 
         ui.separator();
         ui.heading("Scanner buttons");
@@ -505,7 +538,7 @@ impl App {
         ui.separator();
         let nothing = s.enabled_outputs().is_empty();
         let infrared_on = s.dust != DustRemoval::Off;
-        let Settings { processed, raw, infrared, next_number, dpi, .. } = &mut *s;
+        let Settings { processed, raw, infrared, next_number, dpi, output_dir, .. } = &mut *s;
         ui.horizontal(|ui| {
             ui.heading("Output");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -515,9 +548,22 @@ impl App {
             });
         });
         let (number, dpi) = (*next_number, *dpi);
-        output_ui(ui, processed, "Processed scan", "After infrared cleanup and processing", true, number, dpi, |_| {});
-        output_ui(ui, raw, "Raw scan", "As scanned: linear, before infrared cleanup", true, number, dpi, |_| {});
-        output_ui(ui, infrared, "Infrared", "The infrared pass", infrared_on, number, dpi, |_| {});
+        ui.horizontal(|ui| {
+            ui.label("Folder");
+            if ui.button("Browse…").on_hover_text("Choose the folder all output goes in").clicked()
+                && let Some(dir) = rfd::FileDialog::new().set_directory(&*output_dir).pick_folder()
+            {
+                *output_dir = dir;
+            }
+            if ui.button("Open").on_hover_text("Show it in Finder").clicked() {
+                let _ = std::fs::create_dir_all(&*output_dir);
+                let _ = std::process::Command::new("open").arg(&*output_dir).spawn();
+            }
+        });
+        ui.label(egui::RichText::new(output_dir.display().to_string()).small());
+        output_ui(ui, processed, "Processed scan", "After infrared cleanup and processing", true, number, dpi);
+        output_ui(ui, raw, "Raw scan", "As scanned: linear, before infrared cleanup", true, number, dpi);
+        output_ui(ui, infrared, "Infrared", "The infrared pass", infrared_on, number, dpi);
         if nothing {
             ui.label(egui::RichText::new("Nothing will be saved").small().color(Color32::from_rgb(210, 140, 60)));
         }
@@ -612,13 +658,14 @@ impl App {
                     if let Some(a) = &mut self.aligning {
                         switch(ui, &mut s.align_red, "Red marks")
                             .on_hover_text("The infrared's detections in red, rather than the infrared itself");
-                        let manual = used.manual || a.changed.is_some();
-                        ui.label(format!(
-                            "{:+.2}, {:+.2} IR px ({})",
-                            a.shift.0,
-                            a.shift.1,
-                            if manual { "by hand" } else { "estimated" }
-                        ));
+                        let manual = used.found_from == Registration::Given || a.changed.is_some();
+                        let how = match used.found_from {
+                            _ if manual => "by hand",
+                            Registration::Edges => "from the picture",
+                            Registration::Defects => "from the dust",
+                            _ => "estimated",
+                        };
+                        ui.label(format!("{:+.2}, {:+.2} IR px ({how})", a.shift.0, a.shift.1));
                         if ui.add_enabled(manual, egui::Button::new("Auto")).on_hover_text("Estimate it again").clicked() {
                             a.changed = None;
                             let _ = self.commands.send(Command::Align(None));
@@ -654,17 +701,17 @@ impl App {
             });
             return;
         };
-        // Colour drawn at gamma 2.2 (linear data looks dark), the infrared
+        // Color drawn at gamma 2.2 (linear data looks dark), the infrared
         // linear; inverted with the raw scan's levels for raw and processed
         // alike.
-        let colour = if invert { Look::Negative } else { Look::Brightened };
+        let color = if invert { Look::Negative } else { Look::Brightened };
         let (source, look) = match source {
             _ if view.streaming_infrared => (Source::Processed, Look::Linear),
             Source::Infrared if view.infrared.is_some() => {
                 (Source::Infrared, if invert { Look::Negative } else { Look::Linear })
             }
-            Source::Raw if view.raw.is_some() => (Source::Raw, colour),
-            _ => (Source::Processed, colour),
+            Source::Raw if view.raw.is_some() => (Source::Raw, color),
+            _ => (Source::Processed, color),
         };
         if view.rendered != Some((source, look)) || view.texture.is_none() {
             let (image, reference) = match source {
@@ -959,20 +1006,10 @@ fn buttons_for(s: &Settings, action: ButtonAction) -> String {
     if names.is_empty() { "No scanner button".into() } else { format!("{} button", names.join(" / ")) }
 }
 
-/// One kind of output file: on or off, its folder and name, and what the
-/// next one is called. Greyed out when off, or when `available` is false
-/// (no infrared pass).
-#[allow(clippy::too_many_arguments)]
-fn output_ui(
-    ui: &mut egui::Ui,
-    out: &mut OutputFile,
-    title: &str,
-    hint: &str,
-    available: bool,
-    number: u32,
-    dpi: u32,
-    extra: impl FnOnce(&mut egui::Ui),
-) {
+/// One kind of output file: on or off, its name in the output folder, and
+/// what the next one is called. Grayed out when off, or when `available`
+/// is false (no infrared pass).
+fn output_ui(ui: &mut egui::Ui, out: &mut OutputFile, title: &str, hint: &str, available: bool, number: u32, dpi: u32) {
     ui.group(|ui| {
         ui.set_width(ui.available_width());
         ui.add_enabled_ui(available, |ui| {
@@ -980,52 +1017,17 @@ fn output_ui(
                 .on_hover_text(hint)
                 .on_disabled_hover_text("Turn on infrared cleanup for an infrared pass");
             ui.add_enabled_ui(out.enabled, |ui| {
-                let next = out.path(number, 1, dpi);
-                ui.horizontal(|ui| {
-                    ui.label("Folder");
-                    let next_dir = next.parent().map_or_else(|| out.dir.clone(), Path::to_path_buf);
-                    if ui.button("Browse…").on_hover_text("Choose the folder and file name").clicked()
-                        && let Some(picked) = rfd::FileDialog::new()
-                            .set_directory(&next_dir)
-                            .set_file_name(file_name(&next))
-                            .add_filter("TIFF", &["tif"])
-                            .save_file()
-                    {
-                        let stem = picked.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        let suggested = next.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        let dir = picked.parent().map(Path::to_path_buf);
-                        if !stem.is_empty() && (dir.as_ref() != Some(&next_dir) || stem != suggested) {
-                            // The chosen folder replaces the folder and any
-                            // subfolders; the suggested name keeps its
-                            // template, another becomes it, numbered.
-                            out.dir = dir.unwrap_or_else(|| out.dir.clone());
-                            out.name = if stem == suggested {
-                                out.name.rsplit('/').next().unwrap_or_default().to_owned()
-                            } else if stem.contains("{n") {
-                                stem
-                            } else {
-                                format!("{stem}-{{n:04}}")
-                            };
-                        }
-                    }
-                    if ui.button("Open").clicked() {
-                        let _ = std::fs::create_dir_all(&out.dir);
-                        let _ = std::process::Command::new("open").arg(&out.dir).spawn();
-                    }
-                });
-                ui.label(egui::RichText::new(out.dir.display().to_string()).small());
                 ui.horizontal(|ui| {
                     ui.label("Name");
                     ui.text_edit_singleline(&mut out.name).on_hover_text(NAME_HELP);
                 });
                 ui.label(egui::RichText::new(format!("→ {}", out.relative(number, 1, dpi))).small().weak());
-                extra(ui);
             });
         });
     });
 }
 
-/// A labelled on/off switch; clicking the label flips it too.
+/// A labeled on/off switch; clicking the label flips it too.
 fn switch(ui: &mut egui::Ui, on: &mut bool, label: impl Into<egui::WidgetText>) -> egui::Response {
     ui.horizontal(|ui| {
         let mut response = toggle(ui, on);

@@ -7,12 +7,12 @@ use crate::ir::Mode;
 use crate::ir::plane::{Plane, quantile};
 
 /// The holder blocks the infrared (transmission below HOLDER_TRANSMISSION)
-/// and the lamp (colour below HOLDER_COLOUR of the frame's median). It is
-/// grown over the infrared's blurred edge: HOLDER_MARGIN colour pixels (the
+/// and the lamp (color below HOLDER_COLOR of the frame's median). It is
+/// grown over the infrared's blurred edge: HOLDER_MARGIN color pixels (the
 /// infrared's own blur, ~3.5 px at 3600 dpi) and HOLDER_MARGIN_SCALE per
-/// colour pixel per infrared pixel (the enlargement's).
+/// color pixel per infrared pixel (the enlargement's).
 const HOLDER_TRANSMISSION: f32 = 0.3;
-const HOLDER_COLOUR: f32 = 0.25;
+const HOLDER_COLOR: f32 = 0.25;
 const HOLDER_MARGIN: usize = 12;
 const HOLDER_MARGIN_SCALE: f32 = 1.5;
 /// Mean thickness, in pixels per infrared pixel, above which a large mark at
@@ -28,18 +28,18 @@ const MIN_SUPPORT: f64 = 0.3;
 /// pixels at the detection threshold are not stepped up.
 const GAIN_RAMP: f32 = 0.05;
 const GAMMA_RANGE: (f32, f32) = (0.3, 3.0);
-/// The exponent varies over the frame (fingerprints dim colour less than
-/// dust): it is fitted per cell of this many colour pixels per infrared
-/// pixel, pooled over GAMMA_POOL cells around, and pulled towards the
+/// The exponent varies over the frame (fingerprints dim color less than
+/// dust): it is fitted per cell of this many color pixels per infrared
+/// pixel, pooled over GAMMA_POOL cells around, and pulled toward the
 /// frame's as if by GAMMA_PRIOR more pixels.
 const GAMMA_CELL: usize = 64;
 const GAMMA_POOL: usize = 2;
 const GAMMA_PRIOR: f32 = 50.0;
 const GAMMA_MIN_SAMPLES: usize = 200;
 const GAMMA_MAX_SAMPLES: usize = 200_000;
-/// A defect's colour density relative to its infrared density (colour =
+/// A defect's color density relative to its infrared density (color =
 /// clean film x t^k): dust dims both about alike, k near 1. A mark with k
-/// clearly below DUST_K.0 is not in the colour image (the infrared LED shows
+/// clearly below DUST_K.0 is not in the color image (the infrared LED shows
 /// fingerprints and smudges the lamp barely does); one clearly above
 /// DUST_K.1 is image detail, dense dye that also absorbs some infrared.
 const DUST_K: (f32, f32) = (0.3, 2.5);
@@ -47,7 +47,7 @@ const DUST_K: (f32, f32) = (0.3, 2.5);
 const K_SEARCH: f32 = 12.0;
 /// Error of the clean film level under a defect, as a fraction of the clean
 /// film's local spread. It is shared by the defect's pixels, so a defect's
-/// summed colour loss is uncertain by this times its summed spread.
+/// summed color loss is uncertain by this times its summed spread.
 const BACKGROUND_ERROR: f32 = 0.5;
 /// Defects with less infrared loss than this, in pixels' worth of full
 /// blocking, are noise.
@@ -73,7 +73,7 @@ const VERY_DARK_FULL: f32 = 5.0;
 const EDGE_FILL: f32 = 0.7;
 /// Rings of eight directions searched for clean film to take grain from.
 const GRAIN_SEARCH: usize = 8;
-/// Least blur of an enlarged infrared, per colour pixel per infrared pixel.
+/// Least blur of an enlarged infrared, per color pixel per infrared pixel.
 const UPSCALE_BLUR: f32 = 0.5;
 /// Blur estimate: defects with this much infrared loss (pixels' worth of
 /// full blocking) and at most BLUR_EXTENT pixels across, the largest
@@ -88,7 +88,7 @@ pub struct Params {
     pub mode: Mode,
     /// Transmission below which a pixel is a defect.
     pub onset: f32,
-    /// Marks below this transmission are dust whatever their colour loss.
+    /// Marks below this transmission are dust whatever their color loss.
     pub opaque: f32,
     pub max_gain: f32,
     /// Defect mask growth, in image pixels: covers the defect's soft edge and
@@ -124,7 +124,7 @@ struct Local {
     measured: bool,
 }
 
-/// What an infrared mark is, from its colour loss relative to its infrared loss.
+/// What an infrared mark is, from its color loss relative to its infrared loss.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
     Dust,
@@ -193,9 +193,9 @@ pub fn repair(rgb: &mut [u16], width: usize, height: usize, t: &Plane, dead: &[b
         if g.is_empty() { 1.0 } else { quantile(&mut g, 0.5) }
     });
 
-    // Smart mode fills where the colour itself is dark under a clear
-    // infrared mark; the infrared is often blurrier than the colour, so it
-    // gives where, the colour gives the defect's exact shape. Around a filled
+    // Smart mode fills where the color itself is dark under a clear
+    // infrared mark; the infrared is often blurrier than the color, so it
+    // gives where, the color gives the defect's exact shape. Around a filled
     // defect, within the infrared's blur, the infrared loss is blur, not
     // defect, and nothing is divided.
     let halo_reach = (2.0 * stats.blur).ceil() as usize;
@@ -211,7 +211,7 @@ pub fn repair(rgb: &mut [u16], width: usize, height: usize, t: &Plane, dead: &[b
                 let dark = z.iter().sum::<f32>() / 3.0;
                 // Scratches can take out one dye layer more than the others.
                 let darkest = z.iter().copied().fold(f32::MIN, f32::max);
-                let clear = neighbourhood_min(t, i % width, i / width, halo_reach.max(p.dilate));
+                let clear = neighborhood_min(t, i % width, i / width, halo_reach.max(p.dilate));
                 (ramp(dark, DARK_START, DARK_FULL) * ramp(-clear, -CLEAR_START, -CLEAR_FULL))
                     .max(ramp(darkest, VERY_DARK_START, VERY_DARK_FULL))
             })
@@ -296,7 +296,7 @@ fn holder(rgb: &[u16], t: &Plane, dead: &[bool], width: usize, height: usize, p:
     let film = quantile(&mut sample, 0.5);
     let opaque: Vec<bool> = (0..n)
         .into_par_iter()
-        .map(|i| dead[i] || (t.data[i] < HOLDER_TRANSMISSION && luminance(i) < HOLDER_COLOUR * film))
+        .map(|i| dead[i] || (t.data[i] < HOLDER_TRANSMISSION && luminance(i) < HOLDER_COLOR * film))
         .collect();
     let (label, parts) = components(&opaque, width, height);
     let edge: Vec<bool> = parts.iter().map(|c| c.border && c.area > p.border_area).collect();
@@ -359,9 +359,9 @@ fn grain(rgb: &[u16], mask: &[bool], dead: &[bool], width: usize, height: usize,
     [0.0; 3]
 }
 
-/// How much blurrier the infrared is than the colour, as the standard
-/// deviation of a Gaussian in colour pixels: the blur of each compact
-/// defect's colour loss that best matches its infrared loss, the median over
+/// How much blurrier the infrared is than the color, as the standard
+/// deviation of a Gaussian in color pixels: the blur of each compact
+/// defect's color loss that best matches its infrared loss, the median over
 /// the defects. 0 with too few of them.
 fn estimate_blur(locals: &[Local], label: &[u32], rgb: &[u16], t: &Plane, width: usize, height: usize) -> f32 {
     // Bounding box and infrared loss per mark.
@@ -405,11 +405,11 @@ fn estimate_blur(locals: &[Local], label: &[u32], rgb: &[u16], t: &Plane, width:
                 quantile(&mut v, 0.5).max(1e-6)
             };
             let (lum_level, ir_level) = (level(&lum), level(&ir));
-            let colour_loss = Plane::from_fn(w, h, |x, y| 1.0 - lum(x, y) / lum_level);
+            let color_loss = Plane::from_fn(w, h, |x, y| 1.0 - lum(x, y) / lum_level);
             let ir_loss = Plane::from_fn(w, h, |x, y| 1.0 - ir(x, y) / ir_level);
             let energy: f32 = ir_loss.data.iter().map(|v| v * v).sum();
             let residual = |sigma: f32| {
-                let b = gaussian(&colour_loss, sigma);
+                let b = gaussian(&color_loss, sigma);
                 let bb: f32 = b.data.iter().map(|v| v * v).sum();
                 let bi: f32 = b.data.iter().zip(&ir_loss.data).map(|(a, b)| a * b).sum();
                 let s = bi / bb.max(1e-9);
@@ -444,7 +444,7 @@ fn gaussian(p: &Plane, sigma: f32) -> Plane {
     pass(&pass(p, true), false)
 }
 
-/// Division of a colour value by the transmission: 1 at and above the onset,
+/// Division of a color value by the transmission: 1 at and above the onset,
 /// ramping to 1/t^gamma (at most `max`) below it.
 fn gain(t: f32, onset: f32, gamma: f32, max: f32) -> f32 {
     if t >= onset {
@@ -454,23 +454,23 @@ fn gain(t: f32, onset: f32, gamma: f32, max: f32) -> f32 {
     1.0 + (full - 1.0) * ((onset - t) / GAIN_RAMP).min(1.0)
 }
 
-/// Per infrared mark, the exponent k for which colour = clean film x t^k,
-/// solved from the colour loss summed over the mark. Sums are unchanged by
-/// blur, so the colour and infrared passes need not be equally sharp. A mark
+/// Per infrared mark, the exponent k for which color = clean film x t^k,
+/// solved from the color loss summed over the mark. Sums are unchanged by
+/// blur, so the color and infrared passes need not be equally sharp. A mark
 /// is left alone only when k is clearly outside the range of dust; one that
-/// blocks the infrared is dust whatever its colour loss.
+/// blocks the infrared is dust whatever its color loss.
 fn classify(locals: &[Local], label: &[u32], count: usize, rgb: &[u16], t: &Plane, p: &Params) -> Vec<Verdict> {
     #[derive(Clone)]
     struct Mark {
         /// Transmission of its measured pixels, at most 1.
         t: Vec<f32>,
-        /// Colour loss (1 - colour / clean film) and clean film spread
+        /// Color loss (1 - color / clean film) and clean film spread
         /// relative to its level, summed over the channels and pixels.
-        colour: f32,
+        color: f32,
         spread: f32,
         min_t: f32,
     }
-    let mut marks = vec![Mark { t: Vec::new(), colour: 0.0, spread: 0.0, min_t: 1.0 }; count];
+    let mut marks = vec![Mark { t: Vec::new(), color: 0.0, spread: 0.0, min_t: 1.0 }; count];
     for l in locals {
         let m = &mut marks[label[l.index] as usize - 1];
         let tv = t.data[l.index];
@@ -480,7 +480,7 @@ fn classify(locals: &[Local], label: &[u32], count: usize, rgb: &[u16], t: &Plan
         }
         m.t.push(tv.clamp(1e-3, 1.0));
         for c in 0..3 {
-            m.colour += (1.0 - f32::from(rgb[3 * l.index + c]) / l.mean[c]) / 3.0;
+            m.color += (1.0 - f32::from(rgb[3 * l.index + c]) / l.mean[c]) / 3.0;
             m.spread += l.sd[c] / l.mean[c] / 3.0;
         }
     }
@@ -498,11 +498,11 @@ fn classify(locals: &[Local], label: &[u32], count: usize, rgb: &[u16], t: &Plan
             let (mut lo, mut hi) = (0.0f32, K_SEARCH);
             for _ in 0..24 {
                 let mid = 0.5 * (lo + hi);
-                if loss(mid) < m.colour { lo = mid } else { hi = mid }
+                if loss(mid) < m.color { lo = mid } else { hi = mid }
             }
             let k = 0.5 * (lo + hi);
             // Change of the loss per unit k, at k = 1 so the spread does not
-            // favour any estimate.
+            // favor any estimate.
             let slope = m.t.iter().map(|t| -t * t.ln()).sum::<f32>().max(1e-6);
             let spread = BACKGROUND_ERROR * m.spread / slope;
             if k + 2.0 * spread < DUST_K.0 {
@@ -516,8 +516,8 @@ fn classify(locals: &[Local], label: &[u32], count: usize, rgb: &[u16], t: &Plan
         .collect()
 }
 
-/// Per channel, the exponent relating the colour loss to the infrared loss
-/// (colour = clean film x t^gamma), over the frame.
+/// Per channel, the exponent relating the color loss to the infrared loss
+/// (color = clean film x t^gamma), over the frame.
 struct GammaField {
     cell: usize,
     planes: [Plane; 3],
@@ -526,7 +526,7 @@ struct GammaField {
 impl GammaField {
     /// The median of ln(v / clean) / ln(t) over the partly transmitting
     /// pixels of the dust, away from opaque ones, per cell pooled with its
-    /// neighbours, pulled towards the frame's median.
+    /// neighbors, pulled toward the frame's median.
     fn fit(locals: &[Local], rgb: &[u16], t: &Plane, width: usize, height: usize, p: &Params) -> Self {
         let cell = GAMMA_CELL * p.dilate;
         let (cols, rows) = (width.div_ceil(cell), height.div_ceil(cell));
@@ -535,7 +535,7 @@ impl GammaField {
             .filter_map(|l| {
                 let tv = t.data[l.index];
                 let (x, y) = (l.index % width, l.index / width);
-                if !l.measured || tv < 0.5 || tv > p.onset - GAIN_RAMP || neighbourhood_min(t, x, y, p.dilate) < 0.5 {
+                if !l.measured || tv < 0.5 || tv > p.onset - GAIN_RAMP || neighborhood_min(t, x, y, p.dilate) < 0.5 {
                     return None;
                 }
                 let lt = tv.ln();
@@ -653,7 +653,7 @@ fn measure_tile(
     out
 }
 
-fn neighbourhood_min(t: &Plane, x: usize, y: usize, r: usize) -> f32 {
+fn neighborhood_min(t: &Plane, x: usize, y: usize, r: usize) -> f32 {
     let mut m = f32::MAX;
     for yy in y.saturating_sub(r)..(y + r + 1).min(t.height) {
         for xx in x.saturating_sub(r)..(x + r + 1).min(t.width) {

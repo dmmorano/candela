@@ -94,10 +94,10 @@ The viewer only changes what you see, never the files.
 | **Raw** | The scan as it came off the scanner. |
 | **Processed** | After infrared cleanup. |
 | **Infrared** | The infrared pass: defects show dark. |
-| **Invert** | A negative preview: inverted, film base removed, levelled on the raw scan so Raw and Processed compare like with like. A viewing aid, not a conversion. Off, colour is shown at gamma 2.2 (linear data looks dark). |
+| **Invert** | A negative preview: inverted, film base removed, leveled on the raw scan so Raw and Processed compare like with like. A viewing aid, not a conversion. Off, color is shown at gamma 2.2 (linear data looks dark). |
 
 The line beside it lists the files written, the scan's size, resolution,
-exposure and time, and what cleanup did. While the infrared pass runs, it streams into the viewer in grey.
+exposure and time, and what cleanup did. While the infrared pass runs, it streams into the viewer in gray.
 
 **On the image:** the scan area is orange, the crop blue. Drag a corner or
 side of either to resize it, inside the crop to move it, elsewhere inside the
@@ -111,8 +111,12 @@ processed file. **Right-click** for *Show in Finder*. The scans are kept, as
 scanned, in a cache that is cleared when Candela quits.
 
 ### Aligning the infrared by hand
-If the infrared pass lands a few pixels off the color pass, Candela lines them up on the dust as best as it can. When a frame has too little dust
-to be sure, the alignment did not work well, or you want to check:
+The infrared pass lands a few pixels off the color pass, by a different
+amount each scan. Candela lines the two up on the picture itself: dense dye
+absorbs a little infrared, so the infrared shows the picture's edges too.
+Where those are too faint (a thin or flat frame), it lines them up on the
+dust instead. **Align IR** shows which it used. If the alignment did not
+work well, or you want to check:
 
 1. Switch on **Align IR**. The raw scan shows, with the infrared laid over it:
    its detections as **red marks**, or (Red marks off) the infrared itself,
@@ -183,6 +187,12 @@ framing.
 ## Batch
 
 **Frames** per batch, and **seconds between frames** for the countdown.
+**Tone between frames** plays a short sound as soon as a frame's last pass
+has all its data, while the scanner is still parking: the carrier can be
+moved on from then, without watching the screen. **Sound when done** plays
+once a batch has scanned and saved all its frames (Hero, a short fanfare, by
+default); not when a batch is stopped or a scan fails. Choose either sound
+beside its switch (choosing one plays it).
 *Scan next now*, or a scanner button set to *Start / advance batch*, ends the
 countdown early.
 
@@ -194,17 +204,17 @@ What **QuickScan** and **IntelliScan** on the scanner do: *Scan one frame*,
 
 ## Output
 
-Each frame can write up to three 16-bit TIFFs, each with its own folder and
-name as defined in the name template field.
+Each frame can write up to three 16-bit TIFFs, all in one output folder,
+each with its own name as defined in the name template field.
 
 | | What it does |
 |---|---|
 | **Next number** | The `{n}` of the next frame, shared by its files. Numbers whose files exist are skipped: nothing is overwritten. |
 | **Processed scan** | After infrared cleanup and processing. |
 | **Raw scan** | As scanned: linear, before cleanup. Keep it to reprocess later. |
-| **Infrared** | The infrared pass, in grey. |
-| **Browse…** | Picks the folder and file name together; **Open** shows the folder in Finder. |
-| **Name** | A template; the line below shows the next file it makes. |
+| **Infrared** | The infrared pass, in gray. |
+| **Folder** | Where all output goes: **Browse…** picks it, **Open** shows it in Finder. |
+| **Name** | A template for each kind of file, in the folder; a `/` makes subfolders (`raw/scan-raw-{n:04}`, `{date}/scan-{n:04}`), created when saving. The line below shows the next file it makes. |
 
 **Name tokens:** {name_tokens}
 

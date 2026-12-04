@@ -45,7 +45,7 @@ const HOLDER_DARKER: f32 = 1.0;
 const HOLDER_INFRARED: f32 = 0.5;
 
 /// The exposed frame within `rgb` (interleaved linear RGB, `width` x
-/// `height`; a preview size is plenty), with `infrared` (grey, the same
+/// `height`; a preview size is plenty), with `infrared` (gray, the same
 /// area at any size) to tell the holder from dense picture. Sides with no
 /// frame edge found are the image's own.
 pub fn find(rgb: &[u16], width: usize, height: usize, infrared: Option<(&[u16], usize, usize)>) -> Bounds {
@@ -131,13 +131,13 @@ impl Plane<'_> {
 
         // Per skew, the averaged brightness across; keep the skew whose
         // edges are strongest.
-        let centre = along as f32 / 2.0;
+        let center = along as f32 / 2.0;
         let profile = |skew: f32| -> Vec<f32> {
             (0..across)
                 .map(|b| {
                     let mut sum = 0.0;
                     for a in 0..along {
-                        let p = (b as f32 + (a as f32 - centre) * skew).clamp(0.0, (across - 1) as f32);
+                        let p = (b as f32 + (a as f32 - center) * skew).clamp(0.0, (across - 1) as f32);
                         let (i, f) = (p.floor() as usize, p.fract());
                         let j = (i + 1).min(across - 1);
                         sum += sample(a, i) * (1.0 - f) + sample(a, j) * f;

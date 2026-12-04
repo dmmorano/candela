@@ -25,7 +25,7 @@ pub enum Command {
     /// Stop a batch after the current frame.
     Stop,
     /// Apply the current dust removal setting to the last scan again (from
-    /// its kept colour and infrared), and save it again.
+    /// its kept color and infrared), and save it again.
     Reprocess,
     /// Reprocess the selected scan with this offset of its infrared pass (as
     /// `ir::Report::shift`), or None to estimate it again.
@@ -34,13 +34,13 @@ pub enum Command {
     Select(usize),
 }
 
-/// How the infrared pass was laid over the colour.
+/// How the infrared pass was laid over the color.
 #[derive(Clone, Copy)]
 pub struct Alignment {
-    /// infrared(x + dx, y + dy) is colour(x, y), in infrared pixels.
+    /// infrared(x + dx, y + dy) is color(x, y), in infrared pixels.
     pub shift: (f32, f32),
-    /// Set by hand rather than estimated.
-    pub manual: bool,
+    /// What it was found from: Given when set by hand.
+    pub found_from: ir::Registration,
     pub infrared_size: (usize, usize),
 }
 
@@ -50,7 +50,7 @@ pub enum Event {
     Busy(String),
     Progress(f32),
     /// The image pass so far (downscaled, linear), and the area it covers;
-    /// for the infrared pass, grey.
+    /// for the infrared pass, gray.
     Stream { image: Image, area: Area, infrared: bool },
     Countdown { next_frame: u32, frames: u32, remaining: Duration },
     Scanned(Box<ScanResult>),
@@ -79,9 +79,9 @@ pub struct ScanResult {
     /// The preview before dust removal (the raw scan): display levels come
     /// from it, so switching dust removal compares like with like.
     pub reference: Image,
-    /// The infrared pass, downscaled, in grey.
+    /// The infrared pass, downscaled, in gray.
     pub infrared_preview: Option<Image>,
-    /// How dust removal laid the infrared over the colour, if it ran.
+    /// How dust removal laid the infrared over the color, if it ran.
     pub alignment: Option<Alignment>,
     /// The dust removal it was developed with.
     pub mode: Option<ir::Mode>,
@@ -109,7 +109,7 @@ struct Worker {
     cache_dir: PathBuf,
 }
 
-/// A scan of this session: how it was made and developed, with its colour
+/// A scan of this session: how it was made and developed, with its color
 /// and infrared, as scanned, in the cache.
 #[derive(Clone)]
 struct Frame {
@@ -136,7 +136,7 @@ struct Kept {
     /// `image` downscaled, for the display levels of every development.
     preview: Image,
     infrared: Option<InfraredImage>,
-    /// `infrared` downscaled, in grey.
+    /// `infrared` downscaled, in gray.
     infrared_preview: Option<Image>,
 }
 
@@ -174,7 +174,8 @@ impl Worker {
         loop {
             if self.scanner.is_none() {
                 match Scanner::open() {
-                    Ok(s) => {
+                    Ok(mut s) => {
+                        s.set_infrared_frontend(self.settings.lock().unwrap().infrared_frontend);
                         self.scanner = Some(s);
                         self.send(Event::Connected);
                     }
@@ -253,6 +254,7 @@ impl Worker {
             let s = self.settings.lock().unwrap();
             (s.batch_frames.max(1), Duration::from_secs_f64(s.batch_delay_s.max(0.0)))
         };
+        let mut completed = false;
         for frame in 1..=frames {
             if self.scan_frame(frame, Some(frames)).is_err() || self.stop_requested() {
                 break;
@@ -260,6 +262,15 @@ impl Worker {
             if frame < frames && matches!(self.countdown(frame + 1, frames, delay), Countdown::Stopped) {
                 break;
             }
+            completed = frame == frames;
+        }
+        // All of it scanned and saved, not stopped or failed.
+        let (on, sound) = {
+            let s = self.settings.lock().unwrap();
+            (s.done_tone, s.done_sound)
+        };
+        if completed && on {
+            sound.play();
         }
         self.send(Event::Idle);
     }
@@ -308,7 +319,17 @@ impl Worker {
         let mut ir_stream: Option<StreamPreview> = None;
         let ir_dpi = req.infrared.map_or(req.dpi, |ir| ir.dpi);
         let ir_label = format!("{label}infrared pass…");
+        // Between batch frames, the tone as the frame's last pass has all its
+        // data: the carrier can be moved while the scanner parks.
+        let last_pass_infrared = req.infrared.is_some();
+        let mut tone = (frames.is_some_and(|n| frame < n) && settings.batch_tone).then_some(settings.tone);
         let progress = move |p: &ScanProgress| {
+            if p.fraction >= 1.0
+                && p.infrared == last_pass_infrared
+                && let Some(t) = tone.take()
+            {
+                t.play();
+            }
             if p.infrared {
                 if !infrared_started {
                     infrared_started = true;
@@ -318,7 +339,7 @@ impl Worker {
                 s.feed(p.rows);
                 let _ = events.send(Event::Progress(p.fraction));
                 if last_sent.elapsed() >= STREAM_INTERVAL || p.fraction >= 1.0 {
-                    let _ = events.send(Event::Stream { image: grey(&s.image), area: req.area, infrared: true });
+                    let _ = events.send(Event::Stream { image: gray(&s.image), area: req.area, infrared: true });
                     last_sent = Instant::now();
                 }
                 ctx.request_repaint();
@@ -356,13 +377,16 @@ impl Worker {
         // Presses during the scan are not meant for what comes next.
         if let Some(s) = self.scanner.as_mut() {
             let _ = s.clear_buttons();
+            if req.infrared.is_some() {
+                self.settings.lock().unwrap().infrared_frontend = s.infrared_frontend();
+            }
         }
 
         // The frame's number, and its files' paths, from the settings now.
         let (processed, raw, infrared) = {
             let mut s = self.settings.lock().unwrap();
-            let (number, dpi) = (s.take_number(frame), s.dpi);
-            let path = |o: &OutputFile| o.path(number, frame, dpi);
+            let (number, dpi, dir) = (s.take_number(frame), s.dpi, s.output_dir.clone());
+            let path = |o: &OutputFile| o.path(&dir, number, frame, dpi);
             let enabled = |o: &OutputFile| o.enabled.then(|| path(o));
             (path(&s.processed), enabled(&s.raw), enabled(&s.infrared))
         };
@@ -459,7 +483,7 @@ impl Worker {
                 if let Ok(r) = &report {
                     alignment = Some(Alignment {
                         shift: r.shift,
-                        manual: frame.shift.is_some(),
+                        found_from: r.registered_on,
                         infrared_size: (ir.width, ir.height),
                     });
                 }
@@ -568,7 +592,7 @@ fn crop(img: &Image, c: [f32; 4]) -> Image {
     Image { width: w, height: h, dpi: img.dpi, data }
 }
 
-/// The infrared pass as a grey preview image.
+/// The infrared pass as a gray preview image.
 fn infrared_preview(ir: &InfraredImage) -> Image {
     let data = ir.data.iter().flat_map(|&v| [v; 3]).collect();
     Image { width: ir.width, height: ir.height, dpi: ir.dpi, data }.downscaled(PREVIEW_WIDTH)
@@ -576,7 +600,7 @@ fn infrared_preview(ir: &InfraredImage) -> Image {
 
 /// The mean of each pixel's channels in all three: the infrared pass's
 /// channels are three readings of the same light.
-fn grey(img: &Image) -> Image {
+fn gray(img: &Image) -> Image {
     let mut out = img.clone();
     for p in out.data.as_chunks_mut::<3>().0 {
         let m = ((p.iter().map(|&v| u32::from(v)).sum::<u32>() + 1) / 3) as u16;

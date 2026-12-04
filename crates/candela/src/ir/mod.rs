@@ -2,27 +2,27 @@
 //!
 //! Film dyes pass infrared; dust, hair and scratches block it, so an infrared
 //! pass of the frame maps the defects. Where a defect only dims the
-//! infrared, the colour pixel is divided by the infrared transmission, raised
+//! infrared, the color pixel is divided by the infrared transmission, raised
 //! to a per-channel exponent fitted to the dust around it, which recovers the
 //! image under it. Where a defect blocks the infrared there is nothing to
 //! recover, and the pixel is filled from the clean film around it, with grain
 //! taken from nearby film. US 5,266,805 describes the division and the fill.
 //!
 //! The two passes are a few pixels apart; they are registered on the
-//! defects, which are all the infrared shares with the colour image. The
-//! infrared is also blurrier than the colour (its LED focuses differently),
+//! defects, which are all the infrared shares with the color image. The
+//! infrared is also blurrier than the color (its LED focuses differently),
 //! by a few pixels at 3600 dpi. Where a defect is sharper than that, the
-//! colour image gives its exact shape: the smart mode fills the pixels that
+//! color image gives its exact shape: the smart mode fills the pixels that
 //! are dark under an infrared mark, leaves the rest of the mark's blur alone,
 //! and divides only marks broader than the blur.
 //!
-//! The infrared may be at a lower resolution than the colour image (a quick
+//! The infrared may be at a lower resolution than the color image (a quick
 //! pass): it is measured at its own size and enlarged, which blurs it more.
 //!
-//! Not every infrared mark is in the colour image: the infrared LED's light
+//! Not every infrared mark is in the color image: the infrared LED's light
 //! shows fingerprints and smudges more than the lamp's does, and very dense
-//! dye absorbs some infrared. Each mark's colour loss is measured against
-//! its infrared loss: marks that do not dim the colour are left alone, and
+//! dye absorbs some infrared. Each mark's color loss is measured against
+//! its infrared loss: marks that do not dim the color are left alone, and
 //! the exponent follows the marks of each part of the frame.
 //!
 //! Silver black-and-white film and Kodachrome block infrared in the image
@@ -43,8 +43,8 @@ pub enum Mode {
     Attenuate,
     /// Fill every defect from the clean film around it, with its grain.
     Fill,
-    /// Fill where the colour is dark under an infrared mark, with the film's
-    /// grain; divide faint, broad marks the colour barely shows.
+    /// Fill where the color is dark under an infrared mark, with the film's
+    /// grain; divide faint, broad marks the color barely shows.
     #[default]
     Smart,
 }
@@ -52,7 +52,7 @@ pub enum Mode {
 #[derive(Debug, Clone)]
 pub struct Options {
     pub mode: Mode,
-    /// Estimate and remove the offset between the infrared and colour passes.
+    /// Estimate and remove the offset between the infrared and color passes.
     pub register: bool,
     /// Use this offset (as `Report::shift`) instead of estimating one.
     pub shift: Option<(f32, f32)>,
@@ -62,7 +62,7 @@ pub struct Options {
     /// deviations of clean film below 1. Higher finds fewer, fainter defects.
     pub threshold_sigma: f32,
     /// A mark whose transmission falls below this is dust, however little it
-    /// dims the colour.
+    /// dims the color.
     pub opaque: f32,
     /// Largest factor the division brightens a pixel by.
     pub max_gain: f32,
@@ -88,31 +88,49 @@ impl Default for Options {
     }
 }
 
+/// What the offset between the passes was found from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Registration {
+    /// Not registered.
+    #[default]
+    None,
+    /// Given in `Options::shift`.
+    Given,
+    /// The picture's edges, which the infrared shows too.
+    Edges,
+    /// The defects, where the picture's edges were too faint.
+    Defects,
+    /// Whole-frame correlation, as a last resort.
+    Frame,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Report {
-    /// Offset of the infrared from the colour image, in infrared pixels.
+    /// Offset of the infrared from the color image, in infrared pixels.
     pub shift: (f32, f32),
-    /// Colour pixels per infrared pixel.
+    /// What the offset was found from.
+    pub registered_on: Registration,
+    /// Color pixels per infrared pixel.
     pub ir_scale: f32,
     /// Standard deviation of the transmission on clean film.
     pub noise: f32,
     /// Transmission below which a pixel counts as a defect.
     pub onset: f32,
-    /// Per colour channel, the image's dye density carried by the infrared.
+    /// Per color channel, the image's dye density carried by the infrared.
     pub crosstalk: [f32; 3],
     /// The image itself blocks infrared: nothing was changed.
     pub degenerate: bool,
-    /// Per channel, colour loss relative to infrared loss over the dust
+    /// Per channel, color loss relative to infrared loss over the dust
     /// (ln v / ln t).
     pub gamma: [f32; 3],
-    /// How much blurrier the infrared is than the colour: Gaussian standard
-    /// deviation in colour pixels.
+    /// How much blurrier the infrared is than the color: Gaussian standard
+    /// deviation in color pixels.
     pub blur: f32,
     /// Defects repaired.
     pub defects: usize,
     /// Defects left alone: too large, or the holder at the image edge.
     pub skipped: usize,
-    /// Infrared marks with no matching loss in the colour image (fingerprints,
+    /// Infrared marks with no matching loss in the color image (fingerprints,
     /// smudges), left alone.
     pub infrared_only: usize,
     /// Infrared marks that are dense image detail, left alone.
@@ -137,7 +155,7 @@ impl std::error::Error for Error {}
 
 /// Removes dust and scratches from `rgb` (interleaved 16-bit linear RGB,
 /// `width` x `height`) using `ir` (16-bit infrared of the same area,
-/// `ir_width` x `ir_height`, at most the colour image's size).
+/// `ir_width` x `ir_height`, at most the color image's size).
 pub fn clean(
     rgb: &mut [u16],
     width: usize,
@@ -155,27 +173,35 @@ pub fn clean(
     }
     let aspect = (ir_width as f32 / ir_height as f32) / (width as f32 / height as f32);
     if (aspect - 1.0).abs() > 0.03 {
-        return Err(Error("infrared and colour images cover different areas".into()));
+        return Err(Error("infrared and color images cover different areas".into()));
     }
 
-    let colour = |c: usize| {
+    let color = |c: usize| {
         let full = Plane::from_fn(width, height, |x, y| f32::from(rgb[3 * (y * width + x) + c]));
         if (ir_width, ir_height) == (width, height) { full } else { full.downsample(ir_width, ir_height) }
     };
-    let low = [colour(0), colour(1), colour(2)];
+    let low = [color(0), color(1), color(2)];
     let mut infrared = Plane { width: ir_width, height: ir_height, data: ir.iter().map(|&v| f32::from(v)).collect() };
 
     let mut report = Report { ir_scale: width as f32 / ir_width as f32, ..Default::default() };
     if let Some(shift) = options.shift {
         report.shift = shift;
+        report.registered_on = Registration::Given;
         infrared = infrared.resample(ir_width, ir_height, shift.0, shift.1);
     } else if options.register {
         let ln = |v: f32| v.max(1.0).ln();
         let reach = options.max_shift * ir_width as f32;
-        let colour = Plane::from_fn(ir_width, ir_height, |x, y| ln((low[0].at(x, y) + low[1].at(x, y) + low[2].at(x, y)) / 3.0));
+        let color = Plane::from_fn(ir_width, ir_height, |x, y| ln((low[0].at(x, y) + low[1].at(x, y) + low[2].at(x, y)) / 3.0));
         let infrared_ln = infrared.map(ln);
-        report.shift = register::estimate_defect_shift(&colour, &infrared_ln, reach)
-            .unwrap_or_else(|| register::estimate_shift(&low[0].map(ln), &infrared_ln, reach));
+        // The picture's edges first; the defects where those are too few;
+        // the whole frame as a last resort.
+        (report.shift, report.registered_on) = match register::estimate_edge_shift(&color, &infrared_ln, reach) {
+            Some(shift) => (shift, Registration::Edges),
+            None => match register::estimate_defect_shift(&color, &infrared_ln, reach) {
+                Some(shift) => (shift, Registration::Defects),
+                None => (register::estimate_shift(&low[0].map(ln), &infrared_ln, reach), Registration::Frame),
+            },
+        };
         if report.shift != (0.0, 0.0) {
             infrared = infrared.resample(ir_width, ir_height, report.shift.0, report.shift.1);
         }

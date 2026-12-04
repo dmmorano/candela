@@ -16,7 +16,7 @@ It builds on the functionality discovered in other open source projects such as 
   The image pass at 3600 dpi drops from 39.7 s to **19.9 s**. The cost is
   about 1.4x (√2) more noise, mostly in a negative's dense shadows. Side by side comparisons seemed identical to the human eye. Try it on your film; it's on by default, and can be disabled for default OpticFilm behavior.
 
-- **Run batches without touching your computer** Auto advancing batch mode with configurable repetition, timing and alerts, and control from the native scanner buttons.
+- **Run batches without touching your computer.** Auto advancing batch mode with configurable repetition, timing and alerts, and control from the native scanner buttons.
 
 - **Buttons! Buttons! Buttons!** The hardware buttons actually do something and can be mapped to actual actions! Right now these are limited to starting, stopping, and batching scan operations.
 

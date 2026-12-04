@@ -1,6 +1,9 @@
+<img src="crates/candela/assets/candela-logo.png" alt="Candela logo" width="96" align="left">
+
 # Candela
 
 **High speed film scanning for single frame film scanners like the Plustek OpticFilm**
+<br clear="left">
 
 ![Candela's window: settings on the left, a scan with its infrared marks in red, and the session's film strip below](docs/images/ui.jpg)
 

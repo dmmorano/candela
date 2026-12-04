@@ -1,34 +1,28 @@
 # Candela
 
-**High speed film scanning for single frame film scanners like the Plustek OpticFilm.**
+**High speed film scanning for single frame film scanners like the Plustek OpticFilm**
 
 ![Candela's window: settings on the left, a scan with its infrared marks in red, and the session's film strip below](docs/images/ui.jpg)
 
-Candela is a desktop app for scanning film with single frame film scanners like the OpticFilm 8200i SE. It grew out of how slow and fiddly that work can be with these scanners and their accompanying software. Candela consists of custom drivers for OpticFilm 8200 series scanners and a simple, powerful UI with just the features you need for fast and clean film processing.
+Candela grew out of how slow and fiddly the scanning process can be with these scanners and their accompanying software. Candela consists of a driver for OpticFilm 8200 series scanners and a simple, powerful UI with just the features you need for fast and clean film processing.
 
-It builds on the functionality discovered in other open source projects such as SANE, pyopticfilm, and NegPy, with a focus on getting IR corrected imagery out of a manually advanced film scanner as fast as possible with as little compromise as possible. It's built in Rust for that speed promise. 
+It builds on the functionality discovered in other open source projects such as SANE, pyopticfilm, and NegPy, with a focus on getting IR corrected imagery out of a manually advanced film scanner as fast as possible without sacrificing quality. It's built in Rust.
 
 ## Why Candela
 
 ### It's built around features to make processing fast
 
-The frame above is a 3600 dpi scan of a color negative with infrared dust
-removal (shown in Candela's Invert preview). The scanner spent **about 38
-seconds** on it, calibration and both passes included.
-
 - **Fast mode** reads one CCD row per output line instead of the factory standard averaging two, with no visible consequence.
   The image pass at 3600 dpi drops from 39.7 s to **19.9 s**. The cost is
-  about 1.4x (√2) more noise, mostly in a negative's dense shadows. Try it
-  on your film; it's on by default, and one switch turns it off.
+  about 1.4x (√2) more noise, mostly in a negative's dense shadows. Side by side comparisons seemed identical to the human eye. Try it on your film; it's on by default, and can be disabled for default OpticFilm behavior.
 
 - **Run batches without touching your computer** Auto advancing batch mode with configurable repetition, timing and alerts, and control from the native scanner buttons.
 
-- **Low-resolution infrared.** Finding dust doesn't need a full-resolution
-  infrared pass for certain cleanup types, and can actually be more effective at lower resolutions, in addition to faster. A 600 dpi pass finds almost exactly the same dust and takes **about 9 seconds**, with improved cleanup on some defect types. Even 150 dpi still catches hair and large dust.
+- **Buttons! Buttons! Buttons!** The hardware buttons actually do something and can be mapped to actual actions! Right now these are limited to starting, stopping, and batching scan operations.
 
-- **Set up once, reused.** The infrared front end's settings are searched
-  for once and kept between sessions, so each frame's infrared pass skips
-  that search.
+- **IR cleanup, but FAST.** Finding dust doesn't need a full-resolution infrared pass for certain cleanup types, and can actually be more effective at lower resolutions, in addition to faster. A 600 dpi pass finds almost exactly the same dust and takes **about 9 seconds** vs ~30s at 3600 dpi. Improved cleanup has been observed at lower resolutions on some defect types. Even 150 dpi still catches hair and large dust.
+
+- **Reusable calibrations** Framing, positional, and exposure calibrations are re-used when possible within a scan batch, speeding up each individual scan.
 
 - **Better USB** It's built on `nusb`, and forces USB negotiation to 2.0, refusing to scan on USB 1.1. This allows scanning on modern MacOS machines without the flakiness seen in current commercial offerings, which often requries labs to keep around a windows PC just for scanning. A standard USB-C to USB-A cable can now be used in place of the factory cable and a USB-B hub. FYI This was tested with clip on ferrite noise filters on each end of the USB-C cable. 
 

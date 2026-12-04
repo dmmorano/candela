@@ -12,19 +12,19 @@ It builds on the functionality discovered in other open source projects such as 
 
 ### It's built around features to make processing fast
 
-- **Fast mode** reads one CCD row per output line instead of the factory standard averaging two, with no visible consequence.
+- **Fast mode:** read one CCD row per output line instead of the factory standard averaging two, with no visible consequence.
   The image pass at 3600 dpi drops from 39.7 s to **19.9 s**. The cost is
   about 1.4x (√2) more noise, mostly in a negative's dense shadows. Side by side comparisons seemed identical to the human eye. Try it on your film; it's on by default, and can be disabled for default OpticFilm behavior.
 
-- **Run batches without touching your computer.** Auto advancing batch mode with configurable repetition, timing and alerts, and control from the native scanner buttons.
+- **Run batches without touching your computer:** Auto advancing batch mode with configurable repetition, timing and alerts, and control from the native scanner buttons.
 
-- **Buttons! Buttons! Buttons!** The hardware buttons actually do something and can be mapped to actual actions! Right now these are limited to starting, stopping, and batching scan operations.
+- **Buttons! Buttons! Buttons!:** The hardware buttons actually do something and can be mapped to actual actions! Right now these are limited to starting, stopping, and batching scan operations.
 
-- **IR cleanup, but FAST.** Finding dust doesn't need a full-resolution infrared pass for certain cleanup types, and can actually be more effective at lower resolutions, in addition to faster. A 600 dpi pass finds almost exactly the same dust and takes **about 9 seconds** vs ~30s at 3600 dpi. Improved cleanup has been observed at lower resolutions on some defect types. Even 150 dpi still catches hair and large dust.
+- **IR cleanup, but FAST:** Finding dust doesn't need a full-resolution infrared pass for certain cleanup types, and can actually be more effective at lower resolutions, in addition to faster. A 600 dpi pass finds almost exactly the same dust and takes **about 9 seconds** vs ~30s at 3600 dpi. Improved cleanup has been observed at lower resolutions on some defect types. Even 150 dpi still catches hair and large dust.
 
-- **Reusable calibrations** Framing, positional, and exposure calibrations are re-used when possible within a scan batch, speeding up each individual scan.
+- **Reusable calibrations:** Framing, positional, and exposure calibrations are re-used when possible within a scan batch, speeding up each individual scan.
 
-- **Better USB** It's built on `nusb`, and forces USB negotiation to 2.0, refusing to scan on USB 1.1. This allows scanning on modern MacOS machines without the flakiness seen in current commercial offerings, which often requries labs to keep around a windows PC just for scanning. A standard USB-C to USB-A cable can now be used in place of the factory cable and a USB-B hub. FYI This was tested with clip on ferrite noise filters on each end of the USB-C cable. 
+- **Better USB:** It's built on `nusb`, and forces USB negotiation to 2.0, refusing to scan on USB 1.1. This allows scanning on modern MacOS machines without the flakiness seen in current commercial offerings, which often requries labs to keep around a windows PC just for scanning. A standard USB-C to USB-A cable can now be used in place of the factory cable and a USB-B hub. FYI This was tested with clip on ferrite noise filters on each end of the USB-C cable. 
 
 ### Batches you run from the scanner
 

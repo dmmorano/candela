@@ -32,7 +32,12 @@ const MIN_CROP_MM: f32 = 2.0;
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 900.0]).with_title("Candela"),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1360.0, 900.0])
+            .with_title("Candela")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/candela-logo.png")).expect("the app icon is a PNG"),
+            ),
         ..Default::default()
     };
     eframe::run_native("Candela", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))

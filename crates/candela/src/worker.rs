@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,13 @@ pub enum Event {
     /// for the infrared pass, gray.
     Stream { image: Image, area: Area, infrared: bool },
     Countdown { next_frame: u32, frames: u32, remaining: Duration },
+    /// The scanner is capturing a frame (of a batch, or a single scan): the
+    /// scan can be stopped now.
+    Capturing { batch: bool },
+    /// The frame is captured (or the capture ended); processing follows.
+    Captured,
+    /// The scan was stopped by hand; the scanner parked.
+    Stopped(String),
     Scanned(Box<ScanResult>),
     Error(String),
     Idle,
@@ -102,6 +110,8 @@ struct Worker {
     events: Sender<Event>,
     ctx: egui::Context,
     scanner: Option<Scanner>,
+    /// Set by the UI's Stop now: the scanner stops the scan in progress.
+    stop: Arc<AtomicBool>,
     /// The session's scans, by id.
     frames: Vec<Frame>,
     /// The selected scan, loaded: Reprocess and Align apply to it.
@@ -152,10 +162,17 @@ impl Kept {
     }
 }
 
-pub fn spawn(settings: Arc<Mutex<Settings>>, commands: Receiver<Command>, events: Sender<Event>, ctx: egui::Context) {
+pub fn spawn(
+    settings: Arc<Mutex<Settings>>,
+    commands: Receiver<Command>,
+    events: Sender<Event>,
+    stop: Arc<AtomicBool>,
+    ctx: egui::Context,
+) {
     std::thread::spawn(move || {
         let cache_dir = cache::session_dir();
-        Worker { settings, commands, events, ctx, scanner: None, frames: Vec::new(), current: None, cache_dir }.run();
+        Worker { settings, commands, events, ctx, scanner: None, stop, frames: Vec::new(), current: None, cache_dir }
+            .run();
     });
 }
 
@@ -176,6 +193,7 @@ impl Worker {
                 match Scanner::open() {
                     Ok(mut s) => {
                         s.set_infrared_frontend(self.settings.lock().unwrap().infrared_frontend);
+                        s.set_stop(self.stop.clone());
                         self.scanner = Some(s);
                         self.send(Event::Connected);
                     }
@@ -355,6 +373,8 @@ impl Worker {
             ctx.request_repaint();
         };
 
+        self.stop.store(false, Ordering::Relaxed);
+        self.send(Event::Capturing { batch: frames.is_some() });
         let scanner = self.scanner.as_mut().expect("connected");
         let result = if settings.auto_exposure {
             let _ = self.events.send(Event::Busy(format!("{label}auto exposure preview…")));
@@ -365,8 +385,16 @@ impl Worker {
             self.ctx.request_repaint();
             scanner.scan(&req, progress)
         };
+        self.send(Event::Captured);
         let scan = match result {
             Ok(scan) => scan,
+            Err(opticfilm::Error::Stopped) => {
+                self.send(Event::Stopped(format!("{label}scan stopped; nothing saved")));
+                // The pass parked mid-read: reopen (and reboot the ASIC), as
+                // after a failure, so the next scan starts clean.
+                self.scanner = None;
+                return Err(());
+            }
             Err(e) => {
                 self.send(Event::Error(format!("{label}scan failed: {e}")));
                 // Reopen (and reboot the ASIC) before the next scan.

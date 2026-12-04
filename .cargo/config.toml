@@ -1,3 +1,0 @@
-[build]
-# .nosync keeps iCloud Desktop sync out of the build output
-target-dir = "target.nosync"

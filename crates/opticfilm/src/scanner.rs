@@ -1,5 +1,7 @@
 //! Public API: open the scanner once per session and scan frames.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::calibration::{CalibrationReport, ShadingWindow, scaled};
@@ -51,6 +53,7 @@ pub enum Button {
 /// An open scanner. Keep one per session: every open boots the ASIC.
 pub struct Scanner<T: Transport = NusbTransport> {
     dev: Device<T>,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Scanner<NusbTransport> {
@@ -78,17 +81,37 @@ impl<T: Transport> Scanner<T> {
             log::warn!("the scanner reports a USB 1.1 link");
         }
         dev.init()?;
-        Ok(Self { dev })
+        Ok(Self { dev, stop: None })
     }
 
     /// Scans one frame: calibrate, position, image pass, park; then the same
     /// for the infrared pass, if requested.
+    ///
+    /// A stop (`set_stop`) ends it at the next safe point: before it starts,
+    /// during an image pass (which then parks at once), or before the
+    /// infrared pass; calibration and the positioning feeds run to the end
+    /// first, since only an image pass's park brings the carriage home.
     pub fn scan(&mut self, req: &ScanRequest, mut progress: impl FnMut(&ScanProgress)) -> Result<Scan> {
+        self.check_stop()?;
         let mut scan = self.color_pass(req, &mut progress)?;
         if let Some(ir) = req.infrared {
+            self.check_stop()?;
             scan.infrared = Some(self.infrared_pass(req, ir, &mut progress)?);
         }
         Ok(scan)
+    }
+
+    /// A flag that, once set, stops the scan in progress with
+    /// `Error::Stopped` (see `scan`). The caller clears it before the next.
+    pub fn set_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = Some(stop);
+    }
+
+    fn check_stop(&self) -> Result<()> {
+        match &self.stop {
+            Some(stop) if stop.load(Ordering::Relaxed) => Err(crate::error::Error::Stopped),
+            _ => Ok(()),
+        }
     }
 
     fn color_pass(&mut self, req: &ScanRequest, progress: &mut impl FnMut(&ScanProgress)) -> Result<Scan> {
@@ -230,6 +253,7 @@ impl<T: Transport> Scanner<T> {
 
     /// Without ASIC shading for infrared: the host flattens that pass.
     fn image_pass(&mut self, s: &Session, infrared: bool, progress: &mut impl FnMut(&ScanProgress)) -> Result<Vec<u8>> {
+        let stop = self.stop.clone();
         let dev = &mut self.dev;
         setup_image_regs(dev, s, !infrared);
         dev.upload_image_exposure_tables(s.asic_dpi(), s.exposure)?;
@@ -253,6 +277,11 @@ impl<T: Transport> Scanner<T> {
         let total = s.raw_bytes();
         let mut raw = Vec::with_capacity(total);
         while raw.len() < total {
+            // A stop parks from here, as on an error.
+            if stop.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                log::info!("image pass stopped at {:.0}%; parking", raw.len() as f32 * 100.0 / total as f32);
+                return Err(crate::error::Error::Stopped);
+            }
             let block = (total - raw.len()).min(s.read_block_bytes());
             let start = raw.len();
             raw.extend(dev.asic.bulk_read(block)?);

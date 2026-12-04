@@ -10,6 +10,9 @@ pub enum Error {
     Device(String),
     #[error("invalid scan request: {0}")]
     InvalidRequest(String),
+    /// Stopped through `Scanner::set_stop`; the carriage is parked.
+    #[error("scan stopped")]
+    Stopped,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

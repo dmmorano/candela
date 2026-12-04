@@ -1,91 +1,173 @@
-# film_scan
+# Candela
 
-Scanning with a Plustek OpticFilm 8200i SE (USB `07b3:1825`, Genesys GL128).
+**High speed film scanning for single frame film scanners like the Plustek OpticFilm.**
 
-- `crates/opticfilm`: native Rust driver over USB ([nusb](https://github.com/kevinmehall/nusb),
-  no libusb or SANE needed). Ported from SANE's genesys backend (GL128 support,
-  sane-backends a749ae7f5, GPL-2.0-or-later), with the infrared pass ported
-  from [pyopticfilm](https://github.com/jboneng/pyopticfilm) (GPL-3.0-or-later),
-  so it is GPL-3.0-or-later, as is the app that links it. Also builds the
-  `filmscan` command-line tool (the default `cli` feature).
-- `crates/candela`: Candela, the desktop app (egui): settings, last-scan viewer,
-  batches, scanner buttons. Its `ir` module removes dust and scratches using an
-  infrared pass (divide by the infrared transmission, fill, or both), with the
-  infrared at full or reduced resolution; the `candela-ir` tool runs it on RGBI
-  TIFFs: `candela-ir scan.tif -o clean.tif [--mode smart|attenuate|fill] [--ir-downscale 3]`.
-  The infrared comes from the driver's infrared pass.
+![Candela's window: settings on the left, a scan with its infrared marks in red, and the session's film strip below](docs/images/ui.jpg)
 
-## App
+Candela is a desktop app for scanning film with single frame film scanners like the OpticFilm 8200i SE. It grew out of how slow and fiddly that work can be with these scanners and their accompanying software. Candela consists of custom drivers for OpticFilm 8200 series scanners and a simple, powerful UI with just the features you need for fast and clean film processing.
+
+It builds on the functionality discovered in other open source projects such as SANE, pyopticfilm, and NegPy, with a focus on getting IR corrected imagery out of a manually advanced film scanner as fast as possible with as little compromise as possible. It's built in Rust for that speed promise. 
+
+## Why Candela
+
+### It's built around features to make processing fast
+
+The frame above is a 3600 dpi scan of a color negative with infrared dust
+removal (shown in Candela's Invert preview). The scanner spent **about 38
+seconds** on it, calibration and both passes included.
+
+- **Fast mode** reads one CCD row per output line instead of the factory standard averaging two, with no visible consequence.
+  The image pass at 3600 dpi drops from 39.7 s to **19.9 s**. The cost is
+  about 1.4x (√2) more noise, mostly in a negative's dense shadows. Try it
+  on your film; it's on by default, and one switch turns it off.
+
+- **Run batches without touching your computer** Auto advancing batch mode with configurable repetition, timing and alerts, and control from the native scanner buttons.
+
+- **Low-resolution infrared.** Finding dust doesn't need a full-resolution
+  infrared pass for certain cleanup types, and can actually be more effective at lower resolutions, in addition to faster. A 600 dpi pass finds almost exactly the same dust and takes **about 9 seconds**, with improved cleanup on some defect types. Even 150 dpi still catches hair and large dust.
+
+- **Set up once, reused.** The infrared front end's settings are searched
+  for once and kept between sessions, so each frame's infrared pass skips
+  that search.
+
+- **Better USB** It's built on `nusb`, and forces USB negotiation to 2.0, refusing to scan on USB 1.1. This allows scanning on modern MacOS machines without the flakiness seen in current commercial offerings, which often requries labs to keep around a windows PC just for scanning. A standard USB-C to USB-A cable can now be used in place of the factory cable and a USB-B hub. FYI This was tested with clip on ferrite noise filters on each end of the USB-C cable. 
+
+### Batches you run from the scanner
+
+Press **Batch** and Candela scans a frame, waits a moment while you advance
+the holder, then scans the next, for as many frames as you set. The scanner's
+own **QuickScan** and **IntelliScan** buttons can start a batch, skip the wait
+or stop it, so a whole holder goes through without touching the computer.
+A soft tone plays the moment a frame is captured, while the scanner is still
+parking, and a short fanfare when the batch is done. Fewer trips between
+holder and mouse means less handling of your film, your greasy keyboard, the cheetos on the side of your desk, and dusts and scratches in general.
+
+### Infrared dust removal
+
+Through some extensive testing, we found you don't need full resolution IR images for most software dust cleanup techniques. Find-and-fill only needs the location of a defect, which can be obtained from low resolution scans. Similar and sometimes better defect reduction was seen with 600dpi vs 3600dpi IR scans with a 3600dpi RGB image. Improved correction was noticed with lower resolution scans on defects like fingerprints, where the gaussian effects of a low res scan mask better than a fine scan. Large water spots and hairs are reducible even down to 150dpi IR scans.
+
+**Cleanup Options shown with 600 dpi IR and 3600 dpi RBG**
+| Raw | Smart | Fill |
+|:---:|:---:|:---:|
+| ![Raw scan](docs/images/frame-raw.jpg) | ![Smart cleanup](docs/images/frame-smart-ir600.jpg) | ![Fill cleanup](docs/images/frame-fill-ir600.jpg) |
+| As scanned | Fills dust and hair with the film's own grain; leaves image detail alone | Fills every infrared mark |
+
+
+**Cleanup compared between 600 and 3600 dpi IR**
+| | 600 dpi infrared | 3600 dpi infrared |
+|---|:---:|:---:|
+| **Smart** | ![Smart cleanup, 600 dpi infrared](docs/images/frame-smart-ir600.jpg) | ![Smart cleanup, 3600 dpi infrared](docs/images/frame-smart-ir3600.jpg) |
+| **Fill** | ![Fill cleanup, 600 dpi infrared](docs/images/frame-fill-ir600.jpg) | ![Fill cleanup, 3600 dpi infrared](docs/images/frame-fill-ir3600.jpg) |
+| **Infrared pass** | 9 s | 26 s |
+| **Whole frame** | 38 s | 55 s |
+
+Candela aligns the IR pass automatically and also offers an **Align IR** function that lets you check
+the alignment, or set it by dragging or with the arrow keys.
+
+### Adjust without rescanning
+
+Input images are buffered, and cleanup mode, crop and alignment all re-apply to the scan already in memory.
+Flip the viewer between **Raw**, **Processed** and **Infrared**, and pick any
+earlier scan of the session from the film strip to adjust it again.
+
+## Candela is an intake tool
+
+Candela is the intake step: it captures, cleans, crops and saves. Each frame
+becomes a **linear 16-bit TIFF**, ready for the tools that do color work
+best, such as Negative Lab Pro (NLP) or your negative converter of choice. If your converter (such as NLP) expects gamma-encoded scans, you can set **Gamma** to 1.8 or 2.2 under Processing.
+Candela doesn't invert or color-grade your negatives. Its **Invert** view is
+a preview to help you frame and check a scan, and never touches the files.
+
+## Getting started
+
+1. **Connect** the scanner. The toolbar shows *Scanner ready*, and Candela
+   reconnects by itself if the scanner is unplugged or switched off.
+2. **Load a frame** in the holder and push it in.
+3. **Scan**, or press QuickScan on the scanner. The image streams into the
+   viewer as it's read.
+4. **For a whole holder**, set the frame count under *Batch* and press
+   **Batch**.
+
+The **Help** button (top right) documents every setting. Here are the main
+ones:
+
+- **Scan:** resolution (150–7200 dpi; 3600 suits 35 mm), fast mode, and
+  fixed or auto exposure.
+- **Infrared cleanup:** Smart (recommended), Fill, or Attenuate
+  (experimental), and the infrared pass's resolution. Black-and-white silver
+  film and Kodachrome block infrared, so those scans are left as they are.
+- **Scan area and crop:** the scan area (orange) is what the scanner covers;
+  a smaller one scans faster. The crop (blue) sets the saved file's edges:
+  off, by hand, or auto, which finds the exposed frame inside the holder
+  and any unexposed film.
+- **Output:** any of the processed scan, the raw scan and the infrared
+  pass, all in one folder, each with its own name template (`scan-{n:04}`,
+  `scan-raw-{n:04}`, `scan-ir-{n:04}`). A `/` in a template makes
+  subfolders, such as `{date}/scan-{n:04}`.
+- **Batch:** frames per batch, seconds between frames, and the sounds.
+- **Scanner buttons:** what QuickScan and IntelliScan do.
+
+Settings are kept between launches.
+
+## Under the hood
+
+The project has two crates:
+
+- **`opticfilm`** (`crates/opticfilm`): a native Rust USB driver for the
+  OpticFilm 8200i SE (USB `07b3:1825`, Genesys GL128), built on
+  [nusb](https://github.com/kevinmehall/nusb), with no libusb or SANE
+  needed. It's ported from SANE's genesys backend (sane-backends a749ae7f5),
+  with the infrared pass from
+  [pyopticfilm](https://github.com/jboneng/pyopticfilm). It also builds the
+  **`filmscan`** command-line tool.
+- **`candela`** (`crates/candela`): the Candela app (egui), its infrared
+  cleanup library, and the **`candela-ir`** tool, which runs the cleanup on
+  saved TIFFs.
+
+### filmscan
 
 ```sh
-cargo build --release
-target.nosync/release/candela
+filmscan scan                         # full frame, 1200 dpi, 16-bit TIFF
+filmscan scan -r 3600 -o frame01.tif
+filmscan scan --area 2 1 30 22        # left top width height, mm
+filmscan scan -r 3600 --fast          # ~2x faster image pass, ~1.4x noise
+filmscan scan -r 3600 -e auto         # longest exposure that does not clip (less noise)
+filmscan scan -e 1.5                  # fixed exposure factor (0.75-4)
+filmscan scan --exact-black           # experimental black reference
+filmscan scan -r 3600 --ir 600        # plus a 600 dpi infrared pass, saved as <output>-ir.tif
+filmscan simulate -r 1200 --trace ops.trace  # no hardware
 ```
 
-- Settings (resolution, fast mode, exposure or auto exposure, crop, output
-  folder and name template) are kept between launches.
-- **Scan** scans one frame; the image streams into the viewer as it is read.
-- **Batch** scans N frames (default 6) with a countdown between them to move
-  the holder; **Scan next now** skips the wait, **Stop batch** ends it after the
-  current frame.
-- **Scanner buttons** are configurable (scan one frame, start / advance batch,
-  stop batch, nothing). Defaults: QuickScan scans one frame; IntelliScan starts
-  a batch, and during the countdown scans the next frame now.
-- **Crop:** drag on the image to draw one, inside it to move, at a corner to
-  resize; the button toggles it (cyan: used, red: not). Without a crop the scan
-  covers the standard 36.58 x 25 mm window, plus 2 mm above it with **Overscan**.
-- **Display:** Linear (gamma 1.0), Gamma 2.2, or Negative preview (film base
-  removed and stretched; a viewing aid only).
-- **Names:** a template such as `roll12-{n:03}`; tokens `{n}`, `{n:04}`,
-  `{frame}`, `{date}`, `{time}`, `{dpi}`. Files are 16-bit RGB TIFFs.
-- **Infrared cleanup:** an infrared pass after each frame, then Smart
-  (fill dust and scratches with the surrounding film's grain, correct faint
-  marks), Fill (fill every infrared mark) or Attenuate (experimental: divide
-  by the infrared only; opaque specks stay). Switching modes reprocesses the last scan
-  without rescanning. **Infrared pass** picks that pass's resolution, from the
-  scan's down to 150 dpi; the infrared is a few pixels blurrier than the
-  color at 3600 dpi anyway, so a third of it loses little.
-- **Output:** any of the processed scan (after infrared cleanup and
-  processing), the raw scan (as scanned, linear) and the infrared pass, all in
-  one output folder, each with its own name template (`scan-{n:04}`,
-  `scan-raw-{n:04}`, `scan-ir-{n:04}` by default; a `/` makes subfolders,
-  e.g. `raw/scan-raw-{n:04}` or `{date}/scan-{n:04}`, created when saving);
-  a frame's files share its number. Changing the cleanup mode rewrites only the processed file.
-- **Processing:** the gamma of the processed file: 1.0 by default (the linear
-  scan data), or 1.8 / 2.2 for tools that expect gamma-encoded scans. Applied
-  when the file is written; the scan itself is the same.
+Resolutions: 150, 300, 600, 720, 900, 1200, 1440, 1800, 2400, 3600 and
+7200 dpi. Output is 16-bit linear RGB (`--gamma 2.2` for gamma-encoded
+files). Negatives are saved as scanned, not inverted.
 
-## Rust
+### candela-ir
 
 ```sh
-brew install rustup && rustup default stable
-cargo build --release          # binaries in target.nosync/ (kept out of iCloud sync)
-
-target.nosync/release/filmscan scan                         # full frame, 1200 dpi, 16-bit TIFF
-target.nosync/release/filmscan scan -r 3600 -o frame01.tif
-target.nosync/release/filmscan scan --area 2 1 30 22        # left top width height, mm
-target.nosync/release/filmscan scan -r 3600 --fast           # ~2x faster image pass, ~1.4x noise
-target.nosync/release/filmscan scan -r 3600 -e auto          # longest exposure that does not clip (less noise)
-target.nosync/release/filmscan scan -e 1.5                  # fixed exposure factor (0.75-4)
-target.nosync/release/filmscan scan --exact-black          # experimental black reference
-target.nosync/release/filmscan scan -r 3600 --ir 1200      # plus an infrared pass, saved as <output>-ir.tif
-target.nosync/release/filmscan simulate -r 1200 --trace ops.trace   # no hardware
+candela-ir scan.tif --ir scan-ir.tif -o clean.tif [--mode smart|attenuate|fill]
 ```
 
-Resolutions: 150, 300, 600, 720, 900, 1200, 1440, 1800, 2400, 3600, 7200 dpi.
-Output is 16-bit linear RGB (`--gamma 2.2` for gamma-encoded files); negatives come out un-inverted.
+### Verified against SANE
 
-### Verifying against SANE
-`cargo test` runs the driver against a simulated scanner (`opticfilm::sim`) and
-checks that it sends exactly the USB ops SANE sent for the same scan
-(`crates/opticfilm/tests/fixtures`, recorded with `SANE_DEBUG_GENESYS=8` and
-normalized by `tools/sane_trace.py`; register reads are ignored since their
-count depends on polling). On hardware, `filmscan scan --trace` records the same
-format.
+`cargo test` runs the driver against a simulated scanner (`opticfilm::sim`)
+and checks that it sends exactly the USB operations SANE sent for the same
+scan. The reference traces are in `crates/opticfilm/tests/fixtures`,
+recorded with `SANE_DEBUG_GENESYS=8` and normalized by
+`tools/sane_trace.py`. Register reads are ignored, since their count depends
+on polling. On hardware, `filmscan scan --trace` records the same format.
 
-## Notes
-- USB link: after a port reset (SANE resets on every close) the scanner
-  sometimes comes back at USB 1.1 (~1.1 MB/s; high-dpi scans stall). The Rust
-  driver resets the port until the link is USB 2.0 and refuses to scan on USB
-  1.1; keep one `Scanner` open per session.
-- Driver behavior and measurements: [docs/gl128-notes.md](docs/gl128-notes.md).
+### Notes
+
+- **USB link:** after a port reset (SANE resets on every close), the scanner
+  sometimes comes back at USB 1.1 (~1.1 MB/s), and high-dpi scans stall. The
+  `opticfilm` driver resets the port until the link is USB 2.0, and refuses
+  to scan on USB 1.1. Keep one `Scanner` open per session.
+- Driver behavior and measurements are in
+  [docs/gl128-notes.md](docs/gl128-notes.md).
+
+## License
+
+GPL-3.0-or-later. The driver is ported from SANE (GPL-2.0-or-later) and
+pyopticfilm (GPL-3.0-or-later), and Candela links the driver, so both crates
+are GPL-3.0-or-later.

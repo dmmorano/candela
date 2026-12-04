@@ -82,6 +82,7 @@ and go back to any earlier scan of the session from the film strip.
 | **Batch (N frames)** | N frames, with a countdown between them to move the holder. |
 | **Scan next now** | During the countdown: scan without waiting. |
 | **Stop batch** | During the countdown at once; during a scan, after that frame. |
+| **Stop now** | During a single scan, or once a batch is set to stop after its frame: stops the scan at once. The scanner parks and nothing is saved. A stop during calibration takes effect when the image pass begins. |
 | **Status** | *Scanner ready*, *Connecting…* or *No scanner* (hover for why). |
 | **Help** | This pane. |
 

@@ -10,6 +10,7 @@ mod worker;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -126,7 +127,16 @@ struct App {
     busy: Option<String>,
     progress: Option<f32>,
     countdown: Option<(u32, u32, Duration)>,
+    /// The scanner is capturing a frame: Some(true) in a batch.
+    capturing: Option<bool>,
+    /// A batch is running, and it was asked to stop after this frame.
+    in_batch: bool,
+    stop_after_frame: bool,
+    /// Tells the scanner to stop the scan in progress.
+    stop: Arc<AtomicBool>,
     error: Option<String>,
+    /// Not an error: e.g. that a scan was stopped.
+    notice: Option<String>,
     view: Option<View>,
     drag: Option<Drag>,
     /// The help pane is open.
@@ -146,7 +156,8 @@ impl App {
         let settings = Arc::new(Mutex::new(settings));
         let (commands, command_rx) = channel();
         let (event_tx, events) = channel();
-        worker::spawn(settings.clone(), command_rx, event_tx, cc.egui_ctx.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        worker::spawn(settings.clone(), command_rx, event_tx, stop.clone(), cc.egui_ctx.clone());
         Self {
             settings,
             commands,
@@ -155,7 +166,12 @@ impl App {
             busy: None,
             progress: None,
             countdown: None,
+            capturing: None,
+            in_batch: false,
+            stop_after_frame: false,
+            stop,
             error: None,
+            notice: None,
             view: None,
             drag: None,
             help: false,
@@ -176,6 +192,7 @@ impl App {
                     self.progress = None;
                     self.countdown = None;
                     self.error = None;
+                    self.notice = None;
                 }
                 Event::Progress(f) => self.progress = Some(f),
                 Event::Stream { image, area, infrared } => {
@@ -190,11 +207,20 @@ impl App {
                     self.busy = None;
                 }
                 Event::Scanned(r) => self.show_result(*r),
+                Event::Capturing { batch } => {
+                    self.capturing = Some(batch);
+                    self.in_batch = batch;
+                }
+                Event::Captured => self.capturing = None,
+                Event::Stopped(what) => self.notice = Some(what),
                 Event::Error(e) => self.error = Some(e),
                 Event::Idle => {
                     self.busy = None;
                     self.progress = None;
                     self.countdown = None;
+                    self.capturing = None;
+                    self.in_batch = false;
+                    self.stop_after_frame = false;
                 }
             }
         }
@@ -302,8 +328,22 @@ impl App {
                 if ui.button("Stop batch").on_hover_text(&stop_hint).clicked() {
                     self.send(Command::Stop);
                 }
-            } else if self.busy.is_some() && ui.button("Stop batch after this frame").clicked() {
-                self.send(Command::Stop);
+            } else if self.busy.is_some() {
+                if self.in_batch && !self.stop_after_frame {
+                    if ui.button("Stop batch after this frame").on_hover_text(&stop_hint).clicked() {
+                        self.send(Command::Stop);
+                        self.stop_after_frame = true;
+                    }
+                } else if self.capturing.is_some()
+                    && ui
+                        .button("Stop now")
+                        .on_hover_text("Stop this scan: the scanner parks at once, and nothing is saved")
+                        .clicked()
+                {
+                    self.stop.store(true, Ordering::Relaxed);
+                    // Ends a batch too, should the frame finish first.
+                    self.send(Command::Stop);
+                }
             }
 
             ui.separator();
@@ -340,6 +380,9 @@ impl App {
             if let Some(f) = self.progress {
                 ui.add(egui::ProgressBar::new(f).show_percentage());
             }
+        }
+        if let Some(n) = &self.notice {
+            ui.weak(n);
         }
         if let Some(e) = &self.error {
             ui.colored_label(Color32::from_rgb(210, 80, 60), e);

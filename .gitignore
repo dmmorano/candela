@@ -1,4 +1,4 @@
-target.nosync/
+/target/
 .DS_Store
 # filmscan output and --trace files written to the working directory
 /scan-*.tif
